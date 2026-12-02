@@ -15,9 +15,9 @@ import {
 import { isDatabaseKind, isPromptKind, assertSafePatch } from './database-model.js';
 import { isCharacterKind, updateCharacterUnit, ensureCharacterShape } from './character-model.js';
 import * as prompts from './prompt-model.js';
-import { $, $$, esc, field, notify, values, run } from './ui.js';
+import { $, $$, esc, field, notify, values, run, attachHighlightEditor } from './ui.js';
 import { iconBtn, svg } from './icons.js';
-import { highlightHtml, renderInlineDiffHtml, renderSideBySideDiffHtml } from './diff-search.js';
+import { renderInlineDiffHtml, renderSideBySideDiffHtml } from './diff-search.js';
 import { rpc } from './bridge.js';
 import { renderAI } from './ai-panel.js';
 
@@ -435,15 +435,10 @@ function renderContentTab(body, { draft, e, isPreset, isWorld, isChar, isDb, can
         `;
     } else {
         mainArea = `
-            ${
-                hasSearch
-                    ? `<div class="field"><label><span>搜索命中高亮定位</span><span class="muted">关键字：${esc(query)}</span></label><div class="search-preview-box">${highlightHtml(e.content, query, activeHit)}</div></div>`
-                    : ''
-            }
             <div class="content-editor-box">
                 <div class="field" style="flex:1;display:flex;flex-direction:column">
                     <label>
-                        <span>正文内容${contentReadOnly ? '（只读保护）' : ''}</span>
+                        <span>正文内容${contentReadOnly ? '（只读保护）' : ''}${hasSearch ? ` · 高亮：${esc(query)}` : ''}</span>
                         <span class="muted" data-char-count>${e.content.length.toLocaleString()} 字符</span>
                     </label>
                     <textarea name="content" ${contentReadOnly ? 'readonly' : ''} placeholder="输入提示词或设定正文…">${esc(isPrompt ? e.raw.content : e.content)}</textarea>
@@ -491,8 +486,16 @@ function renderContentTab(body, { draft, e, isPreset, isWorld, isChar, isDb, can
         ${mainArea}
     `;
 
-    const curHit = $('.pww-hit.is-current', body);
-    if (curHit) curHit.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    if (hasSearch) {
+        const contentTa = $('[name="content"]', body);
+        if (contentTa) {
+            attachHighlightEditor(contentTa, { query, activeHit, scrollToHit: true });
+        } else if (draft.kind === 'plot') {
+            for (const ta of $$('[data-seg-content]', body)) {
+                attachHighlightEditor(ta, { query, activeHit, scrollToHit: true });
+            }
+        }
+    }
 
     let timer;
     const flush = () => {

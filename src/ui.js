@@ -1,3 +1,5 @@
+import { normalizeQuery, renderBackdropHighlightHtml } from './diff-search.js';
+
 // UI 基础控件与差异渲染，所有不可信文本按文本或转义 HTML 呈现。
 export const esc = (value) =>
     String(value ?? '').replace(
@@ -280,4 +282,46 @@ export function restoreToolbarScroll(positions) {
         const el=[...document.querySelectorAll('[data-toolbar-scroll]')].find(el=>el.dataset.toolbarScroll===key);
         if(el) el.scrollLeft=left;
     }
+}
+
+/** 为原生 textarea 叠加底层高亮背板并自动滚动定位到命中关键词，保持原生光标与输入法体验。 */
+export function attachHighlightEditor(textarea, { query = '', activeHit = 0, scrollToHit = false } = {}) {
+    if (!textarea || !normalizeQuery(query)) return null;
+    let wrap = textarea.parentElement;
+    if (!wrap?.classList?.contains('pww-hl-wrap')) {
+        wrap = document.createElement('div');
+        wrap.className = 'pww-hl-wrap' + (textarea.classList.contains('chat-floor-editor') ? ' is-chat' : '');
+        textarea.parentNode.insertBefore(wrap, textarea);
+        wrap.append(textarea);
+    }
+    let backdrop = wrap.querySelector('.pww-hl-backdrop');
+    if (!backdrop) {
+        backdrop = document.createElement('div');
+        backdrop.className = 'pww-hl-backdrop';
+        backdrop.setAttribute('aria-hidden', 'true');
+        wrap.prepend(backdrop);
+    }
+    const sync = (hitIndex = activeHit) => {
+        backdrop.innerHTML = renderBackdropHighlightHtml(textarea.value, query, hitIndex);
+        backdrop.scrollTop = textarea.scrollTop;
+        backdrop.scrollLeft = textarea.scrollLeft;
+    };
+    if (!textarea.dataset.hlBound) {
+        textarea.dataset.hlBound = '1';
+        textarea.addEventListener('scroll', () => {
+            backdrop.scrollTop = textarea.scrollTop;
+            backdrop.scrollLeft = textarea.scrollLeft;
+        });
+        textarea.addEventListener('input', () => sync(-1));
+    }
+    sync(activeHit);
+    if (scrollToHit) {
+        requestAnimationFrame(() => {
+            const mark = backdrop.querySelector('.pww-hit.is-current') || backdrop.querySelector('.pww-hit');
+            if (!mark) return;
+            textarea.scrollTop = Math.max(0, mark.offsetTop - Math.max(20, (textarea.clientHeight - mark.offsetHeight) / 2));
+            backdrop.scrollTop = textarea.scrollTop;
+        });
+    }
+    return { sync };
 }

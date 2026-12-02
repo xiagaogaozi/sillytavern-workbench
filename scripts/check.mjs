@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import * as c from '../src/core.js';
 import * as p from '../src/world-yaml.js';
+import { renderBackdropHighlightHtml } from '../src/diff-search.js';
 const raw = {
     temperature: 0.7,
     prompts: [
@@ -186,6 +187,10 @@ const beforeZero = c.validateOperations(
     [id],
 );
 assert.equal(beforeZero[0].beforeId, '0');
+const hl = renderBackdropHighlightHtml('第一行关键词\n关键词第二行\n', '关键词', 1);
+assert(hl.includes('<mark class="pww-hit" data-hit-index="0">关键词</mark>'));
+assert(hl.includes('<mark class="pww-hit is-current" data-hit-index="1">关键词</mark>'));
+assert(hl.endsWith('\n '));
 console.log(
     'PASS: full-object roundtrip, copy/remap, undo/redo, AI scope/type guards, folder metadata, YAML positions, optimizer semantics, dependency batches, generation/audit and least-context templates.',
 );

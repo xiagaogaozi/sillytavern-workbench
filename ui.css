@@ -761,7 +761,8 @@ textarea { resize: vertical; font-family: var(--font-mono); font-size: calc(12.5
 .content-editor-box {
     display: flex; flex-direction: column; gap: 6px; flex: 1; min-height: 220px;
 }
-.content-editor-box textarea { flex: 1; min-height: 240px; width: 100%; }
+.content-editor-box textarea,
+.content-editor-box .pww-hl-wrap { flex: 1; min-height: 240px; width: 100%; }
 
 /* 预设更新编辑器级 Diff 视图（新增高亮 + 删除线划掉） */
 .pww-diff-box {
@@ -824,17 +825,71 @@ mark.pww-hit.is-current {
     box-shadow: 0 0 0 2px color-mix(in srgb, #f5b935 55%, transparent);
     font-weight: 600;
 }
-.search-preview-box {
-    border: 1px solid var(--line);
+
+/* 原生输入框叠加背板高亮定位（零文字重影，保留全部原生编辑与输入法体验） */
+.pww-hl-wrap {
+    position: relative;
+    width: 100%;
+    background: var(--input-bg);
     border-radius: var(--radius-sm);
-    background: var(--panel-alt);
-    padding: 8px 10px;
+    display: flex;
+    flex-direction: column;
+}
+.pww-hl-backdrop {
+    position: absolute;
+    inset: 0;
+    z-index: 0;
+    pointer-events: none;
+    overflow-y: auto;
+    overflow-x: hidden;
+    padding: 5px 8px;
+    border: 1px solid transparent;
+    border-radius: var(--radius-sm);
     font-family: var(--font-mono);
-    font-size: calc(12px * var(--pww-scale));
+    font-size: calc(12.5px * var(--pww-scale));
+    line-height: 1.55;
     white-space: pre-wrap;
     word-break: break-word;
-    max-height: 220px;
-    overflow: auto;
+    overflow-wrap: break-word;
+    color: transparent;
+    scrollbar-color: transparent transparent;
+}
+.pww-hl-backdrop::-webkit-scrollbar-thumb { background: transparent; }
+.pww-hl-wrap.is-chat .pww-hl-backdrop { padding: 7px 9px; }
+.pww-hl-wrap > textarea {
+    position: relative;
+    z-index: 1;
+    width: 100%;
+    flex: 1;
+    background: transparent !important;
+    color: var(--ink);
+    word-break: break-word;
+    overflow-wrap: break-word;
+}
+.pww-hl-backdrop mark.pww-hit,
+.pww-hl-backdrop mark {
+    color: transparent !important;
+    background: rgba(245, 185, 53, 0.28);
+    box-shadow: inset 0 -2px 0 rgba(217, 142, 4, 0.85);
+    padding: 0;
+    font-weight: inherit;
+}
+.pww-hl-backdrop mark.pww-hit.is-current {
+    color: transparent !important;
+    background: rgba(245, 158, 11, 0.54);
+    box-shadow: 0 0 0 1.5px #fbbf24;
+    font-weight: inherit;
+}
+:root[data-pww-scheme='light'] .pww-hl-backdrop mark.pww-hit,
+:root[data-pww-scheme='light'] .pww-hl-backdrop mark,
+:root[data-theme='light'] .pww-hl-backdrop mark.pww-hit,
+:root[data-theme='light'] .pww-hl-backdrop mark {
+    background: rgba(250, 204, 21, 0.44);
+}
+:root[data-pww-scheme='light'] .pww-hl-backdrop mark.pww-hit.is-current,
+:root[data-theme='light'] .pww-hl-backdrop mark.pww-hit.is-current {
+    background: rgba(245, 185, 53, 0.78);
+    box-shadow: 0 0 0 1.5px #d97706;
 }
 
 /* 对比栏头部（方式 1） */

@@ -9,7 +9,7 @@ import {
     serializeChatToTxt,
     serializeChatToJsonl,
 } from './chat-model.js';
-import { $, $$, esc, field, modal, notify, pickFile, run } from './ui.js';
+import { $, $$, esc, field, modal, notify, pickFile, run, attachHighlightEditor } from './ui.js';
 import { svg, iconBtn } from './icons.js';
 import { highlightHtml, findSearchRanges, normalizeQuery } from './diff-search.js';
 import { rpc } from './bridge.js';
@@ -1162,11 +1162,6 @@ export function createChatController(hostApi) {
                         paged.items
                             .map((f) => {
                                 const rows = Math.min(14, Math.max(3, Math.ceil((f.text.length || 40) / 48)));
-                                const q = normalizeQuery(st.filter.search);
-                                const isHit = Boolean(q && findSearchRanges(f.text, q).length);
-                                const hitPreview = isHit
-                                    ? `<div class="search-preview-box" style="max-height:110px">${highlightHtml(f.text, st.filter.search, st.focusFloorIndex === f.floorIndex ? 0 : -1)}</div>`
-                                    : '';
                                 return `
                                     <section class="chat-floor-card ${st.focusFloorIndex === f.floorIndex ? 'is-focused' : ''} ${f.isEdited ? 'is-edited' : ''}" data-floor-card="${f.floorIndex}">
                                         <header class="chat-floor-head">
@@ -1185,7 +1180,6 @@ export function createChatController(hostApi) {
                                                 ${iconBtn('trash', '标记删除本楼（保存后生效）', `data-floor-act="del-floor" data-floor-idx="${f.floorIndex}"`, 'sm danger')}
                                             </div>
                                         </header>
-                                        ${hitPreview}
                                         <textarea class="chat-floor-editor" rows="${rows}" data-floor-editor="${f.floorIndex}" spellcheck="false">${esc(f.text)}</textarea>
                                     </section>`;
                             })
@@ -1247,9 +1241,17 @@ export function createChatController(hostApi) {
         }
 
         // 实时手动编辑楼层内容（原地更新，绝不销毁文本框丢焦点，同时同步更新撤销栈与顶栏撤销按钮）
+        const activeQuery = normalizeQuery(st.filter.search);
         for (const ta of $$('[data-floor-editor]', col)) {
+            const idx = Number(ta.dataset.floorEditor);
+            if (activeQuery && findSearchRanges(ta.value, activeQuery).length) {
+                attachHighlightEditor(ta, {
+                    query: st.filter.search,
+                    activeHit: st.focusFloorIndex === idx ? 0 : -1,
+                    scrollToHit: st.focusFloorIndex === idx,
+                });
+            }
             ta.addEventListener('input', () => {
-                const idx = Number(ta.dataset.floorEditor);
                 c.manualEdits.set(idx, ta.value);
                 pushHistory(`编辑 #${idx + 1} 楼`, `floor:${idx}`);
                 const card = ta.closest('.chat-floor-card');

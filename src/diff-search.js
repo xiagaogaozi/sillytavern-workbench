@@ -49,6 +49,14 @@ export function highlightHtml(text, query, activeHitIndex = -1, hitCounter = { n
     return out;
 }
 
+/** 生成供透明 textarea 底层背板使用的高亮 HTML（末尾换行补空格以对齐滚动高度）。 */
+export function renderBackdropHighlightHtml(text, query, activeHitIndex = -1) {
+    const src = String(text ?? '');
+    let html = highlightHtml(src, query, activeHitIndex);
+    if (src.endsWith('\n')) html += ' ';
+    return html;
+}
+
 // 轻量 Myers/LCS 序列 Diff，用于行级和字符级（自动裁剪公共前后缀并保护超大文本）
 function diffSeq(a, b, maxCells = 180000) {
     let start = 0;
