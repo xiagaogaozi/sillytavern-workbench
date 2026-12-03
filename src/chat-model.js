@@ -116,72 +116,60 @@ function escapeRegex(s) {
     return String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-// 自动扫描所有楼层中出现的成对 XML/HTML 标签（支持中文、英文、数字、下划线、连字符）并按出现频次降序统计
-const TAG_PAIR_RE = /<([\p{L}_][\p{L}\p{N}_:-]{0,40})(?:\s[^<>]*)?>[\s\S]*?<\/\1>/gu;
+// 线性扫描所有楼层中出现的成对 XML/HTML 标签（无跨行反向引用回溯、无递归，O(N) 耗时）
+const TAG_TOKEN_RE = /<(\/?)([\p{L}_][\p{L}\p{N}_:-]{0,40})(?:\s[^<>]*)?(\/?)>/gu;
 
 export function detectChatTags(messages) {
     const counts = new Map(); // lower -> { tag, count, msgCount }
     for (const msg of messages || []) {
         const text = String(msg?.mes || '');
-        if (!text || !text.includes('<')) continue;
-        const seenInMsg = new Set();
+        if (!text || !text.includes('</')) continue;
+        const openCounts = new Map();
+        const closeCounts = new Map();
+        const firstRaw = new Map();
         let m;
-        TAG_PAIR_RE.lastIndex = 0;
-        while ((m = TAG_PAIR_RE.exec(text)) !== null) {
-            const rawTag = m[1];
+        TAG_TOKEN_RE.lastIndex = 0;
+        while ((m = TAG_TOKEN_RE.exec(text)) !== null) {
+            if (m[3] === '/') continue; // 跳过自闭合标签 <tag .../>
+            const isClose = m[1] === '/';
+            const rawTag = m[2];
             const lower = rawTag.toLowerCase();
+            if (!isClose) {
+                if (!firstRaw.has(lower)) firstRaw.set(lower, rawTag);
+                openCounts.set(lower, (openCounts.get(lower) || 0) + 1);
+            } else {
+                closeCounts.set(lower, (closeCounts.get(lower) || 0) + 1);
+            }
+        }
+        for (const [lower, opens] of openCounts) {
+            const closes = closeCounts.get(lower) || 0;
+            const pairs = Math.min(opens, closes);
+            if (pairs <= 0) continue;
             let rec = counts.get(lower);
             if (!rec) {
-                rec = { tag: rawTag, count: 0, msgCount: 0 };
+                rec = { tag: firstRaw.get(lower) || lower, count: 0, msgCount: 0 };
                 counts.set(lower, rec);
             }
-            rec.count++;
-            if (!seenInMsg.has(lower)) {
-                seenInMsg.add(lower);
-                rec.msgCount++;
-            }
-            // 扫描标签内部可能嵌套的子标签
-            const inner = m[0].slice(m[0].indexOf('>') + 1, m[0].lastIndexOf('</'));
-            if (inner && inner.includes('<')) {
-                scanNestedTags(inner, counts, seenInMsg);
-            }
+            rec.count += pairs;
+            rec.msgCount += 1;
         }
     }
     return [...counts.values()].sort((a, b) => b.count - a.count || a.tag.localeCompare(b.tag, 'zh-CN'));
 }
 
-function scanNestedTags(text, counts, seenInMsg) {
-    const nestedRe = new RegExp(TAG_PAIR_RE.source, 'gu');
-    let m;
-    while ((m = nestedRe.exec(text)) !== null) {
-        const rawTag = m[1];
-        const lower = rawTag.toLowerCase();
-        let rec = counts.get(lower);
-        if (!rec) {
-            rec = { tag: rawTag, count: 0, msgCount: 0 };
-            counts.set(lower, rec);
-        }
-        rec.count++;
-        if (!seenInMsg.has(lower)) {
-            seenInMsg.add(lower);
-            rec.msgCount++;
-        }
-        const inner = m[0].slice(m[0].indexOf('>') + 1, m[0].lastIndexOf('</'));
-        if (inner && inner.includes('<')) {
-            scanNestedTags(inner, counts, seenInMsg);
-        }
-    }
-}
-
 function removePairedTag(text, tagName) {
+    if (!text || !text.includes('<')) return text;
+    const lowerTag = tagName.toLowerCase();
     const escaped = escapeRegex(tagName);
-    const re = new RegExp(`<${escaped}(?:\\s[^<>]*)?>[\\s\\S]*?<\\/${escaped}>`, 'gi');
     let out = text;
-    let guard = 0;
-    while (guard++ < 12) {
-        const next = out.replace(re, '');
-        if (next === out) break;
-        out = next;
+    if (out.toLowerCase().includes('</' + lowerTag)) {
+        const re = new RegExp(`<${escaped}(?:\\s[^<>]*)?>[\\s\\S]*?<\\/${escaped}>`, 'gi');
+        let guard = 0;
+        while (guard++ < 12 && out.toLowerCase().includes('</' + lowerTag)) {
+            const next = out.replace(re, '');
+            if (next === out) break;
+            out = next;
+        }
     }
     // 清理可能残留的孤立自闭合或单边标签
     const soloRe = new RegExp(`<\\/?${escaped}(?:\\s[^<>]*)?\\/?>`, 'gi');
@@ -189,7 +177,10 @@ function removePairedTag(text, tagName) {
 }
 
 function extractPairedTagBlocks(text, includeTags, stripOuterTags) {
-    const alts = includeTags.map(escapeRegex).join('|');
+    if (!text || !text.includes('</')) return { matched: false, text: '' };
+    const lowText = text.toLowerCase();
+    const activeTags = includeTags.filter((t) => lowText.includes('</' + t.toLowerCase()));
+    const alts = activeTags.map(escapeRegex).join('|');
     if (!alts) return { matched: false, text };
     const re = new RegExp(`<(${alts})(?:\\s[^<>]*)?>([\\s\\S]*?)<\\/\\1>`, 'gi');
     const chunks = [];

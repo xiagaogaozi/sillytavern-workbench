@@ -796,15 +796,21 @@ const actions = {
         return window.SPresetToolBinding.validateToolCode(code);
     },
     close() {
-        setTimeout(() => destroyWorkbench(), 0);
+        hideWorkbench();
         return true;
     },
 };
-function destroyWorkbench() {
+function hideWorkbench() {
     try {
         activeGeneration?.abort();
     } catch {}
     activeGeneration = null;
+    if (overlay) {
+        overlay.style.display = 'none';
+    }
+}
+function destroyWorkbench() {
+    hideWorkbench();
     window.removeEventListener('resize', sizeWindow);
     window.visualViewport?.removeEventListener('resize', sizeWindow);
     if (frame) {
@@ -823,7 +829,7 @@ function readTheme() {
     return Object.fromEntries(themes.map((k) => [k, style.getPropertyValue(k).trim()]));
 }
 function sizeWindow() {
-    if (!overlay) return;
+    if (!overlay || overlay.style.display === 'none') return;
     const v = window.visualViewport;
     overlay.style.setProperty('height', (v?.height || window.innerHeight) + 'px', 'important');
     overlay.style.setProperty('width', (v?.width || window.innerWidth) + 'px', 'important');
@@ -923,7 +929,11 @@ function handleHostCaptureClick(e) {
 }
 export function startWorkbench() {
     if (document.getElementById('pww-open')) return;
-    void loadConfig().catch(() => {});
+    if (typeof window.requestIdleCallback === 'function') {
+        window.requestIdleCallback(() => void loadConfig().catch(() => {}), { timeout: 2000 });
+    } else {
+        setTimeout(() => void loadConfig().catch(() => {}), 500);
+    }
     if (!hostCaptureBound) {
         window.addEventListener('click', handleHostCaptureClick, true);
         hostCaptureBound = true;

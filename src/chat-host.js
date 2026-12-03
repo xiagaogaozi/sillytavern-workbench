@@ -73,25 +73,32 @@ export function createChatHost({ ctx, post, cleanFetchGetter, modules }) {
         }
     }
 
-    async function listAll() {
-        await ensureCharactersLoaded();
-        const res = await post('/api/chats/recent', { max: 10000, pinned: [] });
-        const lookup = characterLookup();
-        const items = (Array.isArray(res) ? res : [])
-            .filter((x) => x && x.file_name && !x.group && x.avatar)
-            .map((x) => normalizeChatMeta(x, lookup));
-        const characters = (ctx().characters || [])
+    function listMemoryCharacters() {
+        return (ctx().characters || [])
             .filter((ch) => ch?.avatar)
             .map((ch) => ({
                 avatar: ch.avatar,
                 name: String(ch.name || ch.data?.name || ch.avatar.replace(/\.png$/i, '')),
             }))
             .sort((a, b) => a.name.localeCompare(b.name, 'zh-CN', { numeric: true }));
+    }
+
+    async function listAll({ max = 200 } = {}) {
+        await ensureCharactersLoaded();
+        const limit = Math.max(20, Math.min(10000, Number(max) || 200));
+        const res = await post('/api/chats/recent', { max: limit, pinned: [] });
+        const lookup = characterLookup();
+        const rawArr = Array.isArray(res) ? res : [];
+        const items = rawArr
+            .filter((x) => x && x.file_name && !x.group && x.avatar)
+            .map((x) => normalizeChatMeta(x, lookup));
         return {
             items,
-            characters,
+            characters: listMemoryCharacters(),
             currentAvatar: lookup.currentAvatar,
             currentChatId: lookup.currentChatId,
+            hasMore: rawArr.length >= limit && limit < 10000,
+            loadedAll: limit >= 10000,
         };
     }
 
@@ -102,7 +109,21 @@ export function createChatHost({ ctx, post, cleanFetchGetter, modules }) {
         const lookup = characterLookup();
         const arr = Array.isArray(res) ? res : [];
         const items = arr.filter((x) => x && x.file_name).map((x) => normalizeChatMeta(x, lookup, avatar));
-        return { avatar, items };
+        return {
+            avatar,
+            items,
+            characters: listMemoryCharacters(),
+            currentAvatar: lookup.currentAvatar,
+            currentChatId: lookup.currentChatId,
+        };
+    }
+
+    function currentState() {
+        const lookup = characterLookup();
+        return {
+            currentAvatar: lookup.currentAvatar,
+            currentChatId: lookup.currentChatId,
+        };
     }
 
     async function read({ avatar, fileId, charName }) {
@@ -254,6 +275,16 @@ export function createChatHost({ ctx, post, cleanFetchGetter, modules }) {
                 idx = (ctx().characters || []).findIndex((ch) => ch && ch.avatar === avatar);
             }
             if (idx < 0) throw Error('酒馆角色列表中找不到该聊天所属的角色：' + avatar);
+            // 先确保角色已展开并将默认会话指向目标 fileId，使 selectCharacterById 一步到位直接加载目标会话，避免双倍渲染
+            if (ctx().characters?.[idx]?.shallow && typeof script.unshallowCharacter === 'function') {
+                try {
+                    await script.unshallowCharacter(idx);
+                } catch {}
+            }
+            if (ctx().characters?.[idx] && ctx().characters[idx].chat !== cleanId) {
+                ctx().characters[idx].chat = cleanId;
+                post('/api/characters/merge-attributes', { avatar, chat: cleanId }).catch(() => {});
+            }
             await script.selectCharacterById(String(idx), { switchMenu: false });
         }
         const afterChar = ctx();
@@ -277,6 +308,7 @@ export function createChatHost({ ctx, post, cleanFetchGetter, modules }) {
     return {
         listAll,
         listByCharacter,
+        currentState,
         read,
         save,
         rename,

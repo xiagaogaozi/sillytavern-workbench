@@ -162,12 +162,36 @@ export function createChatController(hostApi) {
         return hits;
     }
 
-    async function ensureCatalog(force = false) {
-        if (!force && (st.catalog || st.loading)) return st.catalog;
+    function syncCurrentChatLamp(currentAvatar, currentChatId) {
+        if (!st.catalog) return;
+        st.catalog.currentAvatar = currentAvatar || '';
+        st.catalog.currentChatId = currentChatId || '';
+        for (const it of st.catalog.items || []) {
+            it.isCurrent = Boolean(
+                it.avatar &&
+                    currentAvatar &&
+                    it.avatar === currentAvatar &&
+                    currentChatId &&
+                    (currentChatId === it.file_id || currentChatId === it.file_name),
+            );
+        }
+    }
+
+    async function ensureCatalog(force = false, { all = false } = {}) {
+        if (!force && st.catalog && !st.catalog.partialOnly) return st.catalog;
+        if (st.loading && !force) return st.catalog;
         st.loading = true;
         try {
-            const res = await chatCall('listAll');
-            st.catalog = res || { items: [], characters: [], currentAvatar: '', currentChatId: '' };
+            const max = all || st.catalog?.loadedAll ? 10000 : 200;
+            const res = await chatCall('listAll', { max });
+            st.catalog = res || {
+                items: [],
+                characters: [],
+                currentAvatar: '',
+                currentChatId: '',
+                hasMore: false,
+                loadedAll: false,
+            };
         } catch (err) {
             if (force) notify('读取聊天记录汇总失败：' + err.message, true);
         } finally {
@@ -182,17 +206,104 @@ export function createChatController(hostApi) {
         st.filterCharName = charName || (avatar ? avatar.replace(/\.png$/i, '') : '');
         st.selectMode = false;
         st.selectedKeys.clear();
-        await ensureCatalog(false);
-        // 单独同步一次该角色目录确保最新
-        if (avatar) {
-            try {
-                const sub = await chatCall('listByCharacter', { avatar });
-                if (st.catalog && Array.isArray(sub?.items)) {
-                    const others = st.catalog.items.filter((x) => x.avatar !== avatar);
-                    st.catalog.items = [...others, ...sub.items];
-                }
-            } catch {}
+        if (!avatar) {
+            await ensureCatalog(false);
+            return;
         }
+        // 单角色查看只请求该角色自身的聊天目录，不触发全盘 .jsonl 扫描
+        try {
+            const sub = await chatCall('listByCharacter', { avatar });
+            if (st.catalog && !st.catalog.partialOnly) {
+                const others = st.catalog.items.filter((x) => x.avatar !== avatar);
+                st.catalog.items = [...others, ...(sub?.items || [])];
+                if (Array.isArray(sub?.characters) && sub.characters.length) {
+                    st.catalog.characters = sub.characters;
+                }
+                syncCurrentChatLamp(sub?.currentAvatar ?? st.catalog.currentAvatar, sub?.currentChatId ?? st.catalog.currentChatId);
+            } else {
+                st.catalog = {
+                    items: sub?.items || [],
+                    characters: sub?.characters || [],
+                    currentAvatar: sub?.currentAvatar || '',
+                    currentChatId: sub?.currentChatId || '',
+                    partialOnly: true,
+                    hasMore: false,
+                    loadedAll: false,
+                };
+            }
+        } catch (err) {
+            notify('读取角色聊天列表失败：' + err.message, true);
+        }
+        hostApi.renderChatPanels();
+    }
+
+    function isSameChatMessages(a, b) {
+        if (!Array.isArray(a) || !Array.isArray(b)) return false;
+        if (a.length !== b.length) return false;
+        for (let i = 0; i < a.length; i++) {
+            if ((a[i]?.mes ?? '') !== (b[i]?.mes ?? '')) return false;
+            if ((a[i]?.is_user ?? false) !== (b[i]?.is_user ?? false)) return false;
+        }
+        return true;
+    }
+
+    async function syncOnReopen() {
+        try {
+            const cur = await chatCall('currentState');
+            if (cur) syncCurrentChatLamp(cur.currentAvatar, cur.currentChatId);
+        } catch {}
+        if (!st.active) {
+            hostApi.renderChatPanels();
+            return;
+        }
+        const target = st.active;
+        try {
+            const fresh = await chatCall('read', {
+                avatar: target.avatar,
+                fileId: target.fileId,
+                charName: target.charName,
+            });
+            if (!st.active || st.active.key !== target.key) return;
+            if (isSameChatMessages(fresh.messages, st.active.messages)) {
+                hostApi.renderChatPanels();
+                return;
+            }
+            const hasLocalEdits = st.active.manualEdits.size > 0 || st.active.deletedFloors.size > 0;
+            if (!hasLocalEdits) {
+                st.active.header = fresh.header;
+                st.active.messages = fresh.messages || [];
+                st.active.detectedTags = detectChatTags(st.active.messages);
+                const item = st.catalog?.items?.find((x) => x.key === st.active.key);
+                if (item) item.chat_items = st.active.messages.length;
+                hostApi.renderChatPanels();
+                notify(`已同步酒馆最新聊天内容：「${st.active.fileId}」`);
+                return;
+            }
+            const choice = await modal(
+                `检测到聊天记录双端修改 · ${st.active.fileId}`,
+                `<p>「<strong>${esc(st.active.fileId)}</strong>」在酒馆中已产生新消息或被修改，同时工作台也有尚未保存的楼层编辑。请选择处理方式：</p>` +
+                    field('resolution', '处理方式', 'adopt_host', 'select', {
+                        choices: [
+                            ['adopt_host', '采用酒馆最新聊天记录（推荐：放弃工作台未保存楼层编辑）'],
+                            ['keep_workbench', '保留工作台当前编辑（保存时将按当前工作台版本写回，酒馆自动备份原件）'],
+                        ],
+                    }),
+                { submit: '确认处理', hideCancel: true },
+            );
+            if ((choice?.resolution || 'adopt_host') === 'adopt_host') {
+                st.active.header = fresh.header;
+                st.active.messages = fresh.messages || [];
+                st.active.detectedTags = detectChatTags(st.active.messages);
+                st.active.manualEdits.clear();
+                st.active.deletedFloors.clear();
+                st.active.history = [{ edits: new Map(), deleted: new Set(), label: '同步最新' }];
+                st.active.cursor = 0;
+                st.active.dirty = false;
+                lastCoalesceKey = '';
+                hostApi.onHistoryChange?.();
+                notify(`已同步为酒馆最新聊天记录：「${st.active.fileId}」`);
+            }
+        } catch {}
         hostApi.renderChatPanels();
     }
 
@@ -274,7 +385,14 @@ export function createChatController(hostApi) {
             fileType: ext,
             text,
         });
-        await ensureCatalog(true);
+        const sub = await chatCall('listByCharacter', { avatar: v.avatar });
+        if (st.catalog && Array.isArray(sub?.items)) {
+            const others = st.catalog.items.filter((x) => x.avatar !== v.avatar);
+            st.catalog.items = [...others, ...sub.items];
+        } else {
+            await ensureCatalog(true);
+        }
+        hostApi.renderChatPanels();
         const importedName = res.fileNames?.[0];
         if (importedName) {
             const match = (st.catalog?.items || []).find(
@@ -430,7 +548,9 @@ export function createChatController(hostApi) {
         st.active.cursor = 0;
         st.active.dirty = false;
         lastCoalesceKey = '';
-        await ensureCatalog(true);
+        const savedItem = st.catalog?.items?.find((x) => x.key === st.active.key);
+        if (savedItem) savedItem.chat_items = nextMessages.length;
+        hostApi.renderChatPanels();
         hostApi.onHistoryChange?.();
         notify('聊天记录已保存' + (res.isCurrent ? '（这是当前对话，如正在聊天请刷新对话生效）' : ''));
         if (!suppressAutoClose && hostApi.shouldCloseOnSave?.()) {
@@ -449,6 +569,7 @@ export function createChatController(hostApi) {
         if (!v) return;
         const newName = v.name.trim();
         if (!newName || newName === st.active.fileId) return;
+        const oldKey = st.active.key;
         const res = await chatCall('rename', {
             avatar: st.active.avatar,
             oldFileName: st.active.fileName,
@@ -457,7 +578,13 @@ export function createChatController(hostApi) {
         st.active.fileId = res.fileId;
         st.active.fileName = res.fileName;
         st.active.key = `${res.avatar}::${res.fileName}`;
-        await ensureCatalog(true);
+        const catItem = st.catalog?.items?.find((x) => x.key === oldKey);
+        if (catItem) {
+            catItem.file_id = res.fileId;
+            catItem.file_name = res.fileName;
+            catItem.key = st.active.key;
+        }
+        hostApi.renderChatPanels();
         notify('聊天记录已重命名为「' + res.fileId + '」');
     }
 
@@ -481,7 +608,10 @@ export function createChatController(hostApi) {
             st.active = null;
         }
         for (const k of deletedKeys) st.selectedKeys.delete(k);
-        await ensureCatalog(true);
+        if (st.catalog?.items) {
+            st.catalog.items = st.catalog.items.filter((x) => !deletedKeys.has(x.key));
+        }
+        hostApi.renderChatPanels();
         notify(`已删除 ${res.deleted.length} 条聊天记录`);
         return true;
     }
@@ -573,6 +703,22 @@ export function createChatController(hostApi) {
                     .join('');
             } else {
                 listBox.innerHTML = visible.map((it) => renderRow(it, !st.filterAvatar)).join('');
+            }
+            if (!st.filterAvatar && st.catalog?.hasMore && !st.catalog?.loadedAll) {
+                listBox.insertAdjacentHTML(
+                    'beforeend',
+                    `<div class="list-window-more" style="margin-top:6px">
+                         <span class="muted">已显示最近活跃的 ${st.catalog.items.length} 条会话</span>
+                         <button type="button" class="mini-btn" data-chat-load-all>加载全部历史会话</button>
+                     </div>`,
+                );
+                const loadAllBtn = $('[data-chat-load-all]', listBox);
+                if (loadAllBtn) {
+                    loadAllBtn.onclick = run(async () => {
+                        await ensureCatalog(true, { all: true });
+                        notify(`已加载全部 ${st.catalog?.items?.length || 0} 条聊天记录`);
+                    });
+                }
             }
 
             const byKey = new Map(visible.map((it) => [it.key, it]));
@@ -691,7 +837,11 @@ export function createChatController(hostApi) {
                 if (act === 'clear-char-scope') {
                     st.filterAvatar = '';
                     st.filterCharName = '';
-                    renderNav(col, navHeadHtml, bindNavSwitcher);
+                    if (!st.catalog || st.catalog.partialOnly) {
+                        await ensureCatalog(true);
+                    } else {
+                        renderNav(col, navHeadHtml, bindNavSwitcher);
+                    }
                     return;
                 }
                 if (act === 'toggle-select') {
@@ -727,7 +877,11 @@ export function createChatController(hostApi) {
                     return;
                 }
                 if (act === 'refresh') {
-                    await ensureCatalog(true);
+                    if (st.filterAvatar) {
+                        await openForCharacter(st.filterAvatar, st.filterCharName);
+                    } else {
+                        await ensureCatalog(true);
+                    }
                     notify('聊天记录汇总已刷新');
                 }
             });
@@ -928,12 +1082,11 @@ export function createChatController(hostApi) {
                 if (st.active.manualEdits.size || st.active.deletedFloors.size) return;
             }
             const res = await chatCall('switchChat', { avatar: c.avatar, fileId: c.fileId });
-            if (st.catalog) {
-                st.catalog.currentAvatar = res?.currentAvatar || c.avatar;
-                st.catalog.currentChatId = res?.currentChatId || c.fileId;
-            }
-            await ensureCatalog(true);
-            await hostApi.onSwitchHost?.();
+            const nextAvatar = res?.currentAvatar || c.avatar;
+            const nextChatId = res?.currentChatId || c.fileId;
+            syncCurrentChatLamp(nextAvatar, nextChatId);
+            hostApi.renderChatPanels();
+            await hostApi.onSwitchHost?.(nextAvatar);
             notify('已切换酒馆当前会话：「' + c.fileId + '」');
             if (hostApi.shouldCloseOnActivate?.()) {
                 await hostApi.requestClose?.();
@@ -1340,6 +1493,7 @@ export function createChatController(hostApi) {
         undo: () => applyUndoRedo(-1),
         redo: () => applyUndoRedo(1),
         ensureCatalog,
+        syncOnReopen,
         openForCharacter,
         openChatItem,
         importChatDialog,

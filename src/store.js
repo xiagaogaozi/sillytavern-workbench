@@ -15,6 +15,7 @@ export async function storePut(id, value) {
         t.objectStore('records').put({ id, value, updatedAt: Date.now() });
         t.oncomplete = () => resolve(value);
         t.onerror = () => reject(t.error);
+        t.onabort = () => reject(t.error || Error('事务已中止'));
     });
 }
 export async function storePutMany(entries) {
@@ -27,6 +28,7 @@ export async function storePutMany(entries) {
         for (const [id, value] of entries) store.put({ id, value, updatedAt: now });
         t.oncomplete = () => resolve();
         t.onerror = () => reject(t.error);
+        t.onabort = () => reject(t.error || Error('事务已中止'));
     });
 }
 export async function storeGet(id) {
@@ -52,6 +54,7 @@ export async function storeDelete(id) {
         t.objectStore('records').delete(id);
         t.oncomplete = resolve;
         t.onerror = () => reject(t.error);
+        t.onabort = () => reject(t.error || Error('事务已中止'));
     });
 }
 export function dehydrateDraft(d) {

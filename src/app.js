@@ -1,6 +1,7 @@
 // 酒馆工作台 0.7.2：SPreset Editor 风格多标签三栏引擎 · 预设/世界书/角色卡/聊天记录/数据库一体管理
 import {
     clone,
+    equal,
     uuid,
     commit,
     commitEntry,
@@ -21,10 +22,10 @@ import {
     overwriteEntry,
 } from './core.js';
 import { isDatabaseKind, isPromptKind, PROMPT_KINDS } from './database-model.js';
-import { isCharacterKind, sortCharacters } from './character-model.js';
+import { isCharacterKind, sortCharacters, buildCharacterMergePatch } from './character-model.js';
 import { createChatController } from './chat-view.js';
 import * as prompts from './prompt-model.js';
-import { $, $$, esc, modal, notify, run } from './ui.js';
+import { $, $$, esc, field, modal, notify, run } from './ui.js';
 import { rpc, onHost } from './bridge.js';
 import { storePut, storeGet, storeDelete, dehydrateDraft, hydrateDraft } from './store.js';
 import { svg, iconBtn } from './icons.js';
@@ -119,15 +120,15 @@ const chatCtrl = createChatController({
     onHistoryChange() {
         renderHeaderTabs();
     },
-    async onSwitchHost() {
+    async onSwitchHost(switchedAvatar = '') {
         try {
             runtime.lists = await rpc('documents.list');
         } catch {}
-        if (charCatalog) {
-            try {
-                const res = await charCall('list', { refresh: false });
-                if (res) charCatalog = res;
-            } catch {}
+        if (charCatalog && switchedAvatar) {
+            charCatalog.currentAvatar = switchedAvatar;
+            for (const it of charCatalog.items || []) {
+                it.isCurrent = it.avatar === switchedAvatar;
+            }
         }
         renderNavPanel();
         renderFooter();
@@ -227,12 +228,22 @@ function buildMetaSnapshot() {
     };
 }
 
+const inFlightStoreJobs = new Set();
+const staleTabIds = new Set();
+
+function trackStoreJob(promise) {
+    const p = Promise.resolve(promise).catch(() => {});
+    inFlightStoreJobs.add(p);
+    p.finally(() => inFlightStoreJobs.delete(p));
+    return p;
+}
+
 function persistMeta() {
     clearTimeout(metaTimer);
     metaTimer = setTimeout(() => {
         metaTimer = null;
-        storePut(META_STORAGE_KEY, buildMetaSnapshot()).catch(() => {});
-    }, 220);
+        trackStoreJob(storePut(META_STORAGE_KEY, buildMetaSnapshot()));
+    }, 180);
 }
 
 function persistDraft(tabId) {
@@ -250,36 +261,38 @@ function persistDraft(tabId) {
     // 仅当存在未保存修改或尚未入库的草稿时才落盘 IndexedDB，避免每次切换大世界书都写入数十 MB
     if (!isDirty && d.sourceName) {
         saveTimers.delete(tabId);
-        storeDelete('tab-draft:' + tabId).catch(() => {});
+        trackStoreJob(storeDelete('tab-draft:' + tabId));
         persistMeta();
         return;
     }
+    // 防抖设为 1800ms：在用户连续打字期间不触发大世界书同步克隆，停笔空闲或关闭窗口时才落盘
     saveTimers.set(
         tabId,
         setTimeout(() => {
             saveTimers.delete(tabId);
-            storePut('tab-draft:' + tabId, dehydrateDraft(d)).catch(() => {});
-        }, 280),
+            trackStoreJob(storePut('tab-draft:' + tabId, dehydrateDraft(d)));
+        }, 1800),
     );
     persistMeta();
 }
 
 async function flushAllPendingPersistence() {
-    const jobs = [];
+    const jobs = [...inFlightStoreJobs];
     if (metaTimer) {
         clearTimeout(metaTimer);
         metaTimer = null;
-        jobs.push(storePut(META_STORAGE_KEY, buildMetaSnapshot()).catch(() => {}));
     }
     for (const [tabId, timer] of [...saveTimers.entries()]) {
         clearTimeout(timer);
         saveTimers.delete(tabId);
         const d = draftFor(tabId);
         if (d && (dirty(d) || !d.sourceName)) {
-            jobs.push(storePut('tab-draft:' + tabId, dehydrateDraft(d)).catch(() => {}));
+            jobs.push(trackStoreJob(storePut('tab-draft:' + tabId, dehydrateDraft(d))));
         }
     }
-    if (jobs.length) await Promise.all(jobs);
+    // 无条件写入最新标签栏元信息并等待队列完成，确保不因定时器刚触发而丢失标签页
+    jobs.push(trackStoreJob(storePut(META_STORAGE_KEY, buildMetaSnapshot())));
+    await Promise.all(jobs);
 }
 
 async function closeWorkbench() {
@@ -287,9 +300,143 @@ async function closeWorkbench() {
     await rpc('close');
 }
 
+async function fetchLatestFromHost(tab, d) {
+    const key = isCharacterKind(tab.kind) ? d.avatar || tab.sourceName : d.sourceName || tab.sourceName;
+    if (!key) return null;
+    if (isCharacterKind(tab.kind)) {
+        const res = await charCall('read', { avatar: key, fresh: true });
+        return {
+            kind: tab.kind,
+            name: res.name,
+            raw: res.raw,
+            avatar: res.avatar,
+            tags: res.tags,
+            auxiliary: res.auxiliary,
+        };
+    }
+    if (isDatabaseKind(tab.kind)) {
+        const res = await dbCall('read', { kind: tab.kind, name: key });
+        return { kind: tab.kind, name: res.name, raw: res.raw, revision: res.revision, scope: res.scope };
+    }
+    const raw = await rpc('documents.read', {
+        kind: tab.kind,
+        name: key,
+        fresh: tab.kind === 'worldbook',
+    });
+    return { kind: tab.kind, name: key, raw };
+}
+
+function isHostContentDifferent(tab, d, hostPayload) {
+    if (!d.base || !hostPayload?.raw) return false;
+    if (isCharacterKind(tab.kind)) {
+        return !equal(buildCharacterMergePatch(hostPayload.raw), buildCharacterMergePatch(d.base));
+    }
+    return !equal(hostPayload.raw, d.base);
+}
+
+function replaceTabDraftFromHost(tab, hostPayload) {
+    const nextDraft = createDraft(tab.kind, hostPayload.raw, hostPayload.name, true, { takeOwnership: true });
+    if (isCharacterKind(tab.kind)) {
+        nextDraft.avatar = hostPayload.avatar;
+        nextDraft.sourceName = hostPayload.avatar;
+        nextDraft.charTags = hostPayload.tags || [];
+        nextDraft.charAuxWorlds = hostPayload.auxiliary || [];
+        nextDraft.avatarVersion = Date.now();
+        avatarVersions.set(hostPayload.avatar, nextDraft.avatarVersion);
+    } else if (isDatabaseKind(tab.kind)) {
+        nextDraft.nativeRevision = hostPayload.revision;
+        nextDraft.nativeScope = hostPayload.scope;
+    }
+    draftCache.set(tab.id, nextDraft);
+    tab.name = nextDraft.name;
+    tab.sourceName = nextDraft.sourceName;
+    tab.fromLive = false;
+    tab.dirty = false;
+    if (!tab.activeEntryId || !findEntry(nextDraft, tab.activeEntryId)) {
+        tab.activeEntryId = entries(nextDraft)[0]?.id || null;
+    }
+    persistDraft(tab.id);
+    return nextDraft;
+}
+
+async function syncTabWithHostIfNeeded(tabId) {
+    if (!tabId || !staleTabIds.has(tabId)) return draftCache.get(tabId) || null;
+    staleTabIds.delete(tabId);
+    const tab = tabById(tabId);
+    const d = draftCache.get(tabId);
+    if (!tab || !d) return d || null;
+    const key = isCharacterKind(tab.kind) ? d.avatar || tab.sourceName : d.sourceName || tab.sourceName;
+    if (!key) return d;
+
+    let hostPayload = null;
+    try {
+        hostPayload = await fetchLatestFromHost(tab, d);
+    } catch {
+        // 酒馆外部删除或重命名了该文档：转为未入库草稿保护工作台内容不丢失
+        d.sourceName = null;
+        if (isCharacterKind(tab.kind)) d.avatar = '';
+        d.base = null;
+        d._savedRev = -1;
+        tab.sourceName = null;
+        tab.dirty = true;
+        persistDraft(tab.id);
+        return d;
+    }
+    if (!hostPayload || !isHostContentDifferent(tab, d, hostPayload)) {
+        return d;
+    }
+
+    // 酒馆改了、工作台没改：静默更新为酒馆最新原件
+    if (!dirty(d)) {
+        const next = replaceTabDraftFromHost(tab, hostPayload);
+        notify(`已同步酒馆最新改动：「${next.name}」`);
+        return next;
+    }
+
+    // 双端同时修改：三选一冲突处理弹窗
+    const choice = await modal(
+        `检测到双端修改冲突 · ${tab.name}`,
+        `<p>「<strong>${esc(tab.name)}</strong>」在酒馆原生界面中已被修改，同时工作台内也有尚未保存的草稿改动。请选择处理方式：</p>` +
+            field('resolution', '冲突处理方式', 'adopt_host', 'select', {
+                choices: [
+                    ['adopt_host', '采用酒馆最新内容（推荐：放弃工作台旧草稿，同步酒馆最新）'],
+                    ['save_copy_and_sync', '工作台草稿另存为副本，并将此标签同步为酒馆最新'],
+                    ['keep_workbench', '保留工作台草稿（基于酒馆最新基准继续编辑，保存时将覆盖酒馆）'],
+                ],
+            }),
+        { submit: '确认处理', hideCancel: true },
+    );
+    const mode = choice?.resolution || 'adopt_host';
+    if (mode === 'save_copy_and_sync') {
+        const savedCopy = await actions.saveDraft(d, true, { suppressAutoClose: true });
+        if (savedCopy) {
+            const next = replaceTabDraftFromHost(tab, hostPayload);
+            notify(`已另存草稿副本，并将原标签同步为酒馆最新：「${next.name}」`);
+            return next;
+        }
+    } else if (mode === 'adopt_host') {
+        const next = replaceTabDraftFromHost(tab, hostPayload);
+        notify(`已同步为酒馆最新内容：「${next.name}」`);
+        return next;
+    }
+    // 保留工作台草稿（含另存取消时的安全回退）：更新底层基准 d.base 防止后续保存因旧基准报错
+    d.base = clone(hostPayload.raw);
+    d._savedRev = -1;
+    if (isDatabaseKind(tab.kind)) {
+        d.nativeRevision = hostPayload.revision;
+        d.nativeScope = hostPayload.scope;
+    }
+    persistDraft(tab.id);
+    notify(`已保留工作台草稿并更新底层基准：「${d.name}」`);
+    return d;
+}
+
 async function ensureDraftLoaded(tabId) {
     if (!tabId) return null;
-    if (draftCache.has(tabId)) return draftCache.get(tabId);
+    if (draftCache.has(tabId)) {
+        if (staleTabIds.has(tabId)) return await syncTabWithHostIfNeeded(tabId);
+        return draftCache.get(tabId);
+    }
     const tab = tabById(tabId);
     if (!tab) return null;
     const stored = await storeGet('tab-draft:' + tabId);
@@ -832,10 +979,11 @@ async function closeTab(id, force = false) {
     }
     state.tabs.splice(idx, 1);
     draftCache.delete(id);
+    staleTabIds.delete(id);
     listWindowState.delete(id);
     clearTimeout(saveTimers.get(id));
     saveTimers.delete(id);
-    storeDelete('tab-draft:' + id).catch(() => {});
+    trackStoreJob(storeDelete('tab-draft:' + id));
     if (state.activeTabId === id) {
         state.activeTabId = state.tabs[Math.min(idx, state.tabs.length - 1)]?.id || null;
         if (state.activeTabId) await ensureDraftLoaded(state.activeTabId);
@@ -871,10 +1019,11 @@ async function closeAllTabs() {
     state.compare.selectedRightId = null;
     for (const id of ids) {
         draftCache.delete(id);
+        staleTabIds.delete(id);
         listWindowState.delete(id);
         clearTimeout(saveTimers.get(id));
         saveTimers.delete(id);
-        storeDelete('tab-draft:' + id).catch(() => {});
+        trackStoreJob(storeDelete('tab-draft:' + id));
     }
     persistMeta();
     renderAll();
@@ -3271,15 +3420,32 @@ function renderRightInspector() {
             },
             mutateEntry(id, label, mutator, rerenderInspector = false) {
                 if (!d || !tab) return;
+                const wasDirty = dirty(d);
+                const prevCanUndo = d.cursor > 0;
+                const prevCanRedo = d.cursor < (d.history?.length || 1) - 1;
                 const changed = commitEntry(d, id, label, mutator);
                 if (!changed) return;
                 persistDraft(tab.id);
-                // 局部更新顶部标签黄灯 + 中栏标题状态胶囊 + 对应列表卡片，绝不销毁右侧正在输入的文本框！
-                renderHeaderTabs();
-                renderFooter();
+                const isDirtyNow = dirty(d);
+                // 仅当未保存状态跳变时重绘整排顶栏，日常连续打字只同步撤销/重做按钮可用态
+                if (wasDirty !== isDirtyNow) {
+                    renderHeaderTabs();
+                    renderFooter();
+                } else {
+                    const nowCanUndo = d.cursor > 0;
+                    const nowCanRedo = d.cursor < (d.history?.length || 1) - 1;
+                    if (prevCanUndo !== nowCanUndo) {
+                        const undoBtn = $('#pww-top-actions [data-top="undo"]');
+                        if (undoBtn) undoBtn.disabled = !nowCanUndo;
+                    }
+                    if (prevCanRedo !== nowCanRedo) {
+                        const redoBtn = $('#pww-top-actions [data-top="redo"]');
+                        if (redoBtn) redoBtn.disabled = !nowCanRedo;
+                    }
+                }
                 const headBadge = $('#pww-col-b .panel-head-title .badge');
                 if (headBadge) {
-                    const isDirtyNow = dirty(d), isLiveNow = isLiveUnsaved(d);
+                    const isLiveNow = isLiveUnsaved(d);
                     headBadge.className = 'badge' + (isDirtyNow ? ' badge-dirty' : isLiveNow ? ' badge-live' : '');
                     headBadge.innerHTML = isDirtyNow
                         ? '<span class="lamp-dot is-dirty"></span>未保存'
@@ -3506,6 +3672,8 @@ async function handleLaunchTarget(target) {
 
 onHost('opened', async (payload) => {
     try {
+        // 将所有内存缓存标签标记为待校验：当前可见标签立即增量比对，后台标签切过去时按需比对
+        for (const id of draftCache.keys()) staleTabIds.add(id);
         runtime = await rpc('init', { fast: true });
         config = runtime.config || {};
         applyTheme(runtime.theme);
@@ -3514,6 +3682,12 @@ onHost('opened', async (payload) => {
             runtime.launchTarget;
         if (launchTarget) {
             await handleLaunchTarget(launchTarget);
+        } else if (state.compare.enabled) {
+            await Promise.all(
+                [state.compare.leftTabId, state.compare.rightTabId]
+                    .filter(Boolean)
+                    .map((id) => ensureDraftLoaded(id)),
+            );
         } else if (state.activeTabId) {
             await ensureDraftLoaded(state.activeTabId);
         }
@@ -3521,7 +3695,7 @@ onHost('opened', async (payload) => {
         if (navPaneMode === 'characters' || isCharacterKind(activeTab()?.kind)) {
             void ensureCharacterCatalog(true);
         } else if (navPaneMode === 'chats') {
-            void chatCtrl.ensureCatalog(true);
+            void chatCtrl.syncOnReopen?.();
         }
         dbCall('capabilities')
             .then((c) => {
