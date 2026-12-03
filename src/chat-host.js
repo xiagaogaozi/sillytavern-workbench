@@ -233,6 +233,47 @@ export function createChatHost({ ctx, post, cleanFetchGetter, modules }) {
         return { ok: true, avatar, charName: resolvedCharName, fileNames: importedFiles };
     }
 
+    async function switchChat({ avatar, fileId }) {
+        if (!avatar || !fileId) throw Error('缺少聊天记录标识');
+        const cleanId = String(fileId).replace(/\.jsonl$/i, '');
+        const c = ctx();
+        if (c.isSendPress) throw Error('酒馆正在生成回复，请稍后再切换会话');
+        if (c.selectedGroup && c.is_group_generating) throw Error('群聊正在生成中，请稍后再切换会话');
+        const { script } = await modules();
+        if (typeof script?.selectCharacterById !== 'function' || typeof script?.openCharacterChat !== 'function') {
+            throw Error('当前酒馆版本不支持直接切换聊天会话');
+        }
+        const curAvatar =
+            !c.selectedGroup && c.characterId !== undefined && c.characterId !== null
+                ? c.characters?.[c.characterId]?.avatar || ''
+                : '';
+        if (curAvatar !== avatar) {
+            let idx = (ctx().characters || []).findIndex((ch) => ch && ch.avatar === avatar);
+            if (idx < 0 && typeof script.getCharacters === 'function') {
+                await script.getCharacters();
+                idx = (ctx().characters || []).findIndex((ch) => ch && ch.avatar === avatar);
+            }
+            if (idx < 0) throw Error('酒馆角色列表中找不到该聊天所属的角色：' + avatar);
+            await script.selectCharacterById(String(idx), { switchMenu: false });
+        }
+        const afterChar = ctx();
+        if (afterChar.characters?.[afterChar.characterId]?.avatar !== avatar) {
+            throw Error('酒馆当前正忙，未能切换到目标角色');
+        }
+        const curChatId = String(afterChar.getCurrentChatId?.() || '').replace(/\.jsonl$/i, '');
+        if (curChatId !== cleanId) {
+            await script.openCharacterChat(cleanId);
+        }
+        const lookup = characterLookup();
+        return {
+            ok: true,
+            avatar,
+            fileId: cleanId,
+            currentAvatar: lookup.currentAvatar,
+            currentChatId: lookup.currentChatId,
+        };
+    }
+
     return {
         listAll,
         listByCharacter,
@@ -241,5 +282,6 @@ export function createChatHost({ ctx, post, cleanFetchGetter, modules }) {
         rename,
         delete: remove,
         import: importChat,
+        switchChat,
     };
 }

@@ -598,6 +598,16 @@ const actions = {
         saveQueue = run.catch(() => {});
         return run;
     },
+    async 'preset.select'({ name }) {
+        ensureName(name);
+        const { manager } = await modules();
+        const optionVal = manager.findPreset(name);
+        if (optionVal === undefined || optionVal === null)
+            throw Error('酒馆预设列表中找不到：' + name);
+        manager.selectPreset(optionVal);
+        await Promise.resolve();
+        return listDocuments({ refreshWorlds: false });
+    },
     async 'preset.rename'({ oldName, name }) {
         ensureName(name);
         const { manager } = await modules();

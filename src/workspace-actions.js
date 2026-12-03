@@ -815,6 +815,53 @@ export function createActions(ctxApi) {
         notify('应用成功：「' + d.name + '」' + (result.needsReload ? '（点击顶部横幅一键刷新酒馆生效）' : ''));
     }
 
+    async function activateInHost(d) {
+        if (!d) return;
+        if (isDatabaseKind(d.kind)) {
+            return applyDatabaseDraft(d);
+        }
+        const isChar = d.kind === 'character';
+        const needsSave = isChar ? !d.avatar || dirty(d) : !d.sourceName || dirty(d);
+        if (needsSave) {
+            const actionLabel = d.kind === 'worldbook' ? '绑定全局世界书' : '切换酒馆当前项目';
+            const ok = await modal(
+                `${actionLabel}前需先保存`,
+                '<p>当前草稿有未保存修改或尚未存入酒馆列表，是否先保存再继续？</p>',
+                { submit: '先保存并继续' },
+            );
+            if (!ok) return;
+            await saveDraft(d, false);
+            if ((isChar ? !d.avatar : !d.sourceName) || dirty(d)) return;
+        }
+        if (d.kind === 'preset') {
+            ctxApi.runtime().lists = await rpc('preset.select', { name: d.sourceName });
+            ctxApi.refreshView();
+            notify('已切换酒馆当前预设：「' + d.sourceName + '」');
+            return;
+        }
+        if (d.kind === 'worldbook') {
+            const lists = ctxApi.runtime().lists || {};
+            const isGlobal = (lists.global || []).includes(d.sourceName);
+            ctxApi.runtime().lists = await rpc('world.bind', {
+                name: d.sourceName,
+                target: 'global',
+                remove: isGlobal,
+            });
+            ctxApi.refreshView();
+            notify((isGlobal ? '已取消全局世界书绑定：「' : '已绑定为全局世界书：「') + d.sourceName + '」');
+            return;
+        }
+        if (d.kind === 'character') {
+            const cat = await charCall('select', { avatar: d.avatar });
+            if (cat) ctxApi.setCharacterCatalog?.(cat);
+            try {
+                ctxApi.runtime().lists = await rpc('documents.list');
+            } catch {}
+            ctxApi.refreshView();
+            notify('已切换酒馆当前角色：「' + d.name + '」');
+        }
+    }
+
     async function openFeatureSwitchDialog() {
         const caps = await dbCall('capabilities');
         ctxApi.setDbCaps(caps);
@@ -1572,6 +1619,7 @@ export function createActions(ctxApi) {
         openCharacterTagsDialog,
         saveDraft,
         applyDatabaseDraft,
+        activateInHost,
         openFeatureSwitchDialog,
         openDbRunConfig,
         globalFindReplace,

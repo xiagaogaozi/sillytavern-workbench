@@ -382,6 +382,30 @@ export function createCharacterHost({ ctx, post, cleanFetchGetter, modules, back
         return { avatar, tags: cleanNames, list };
     }
 
+    async function selectCharacter({ avatar }) {
+        if (!avatar) throw Error('缺少角色卡标识');
+        const c = ctx();
+        if (c.isSendPress) throw Error('酒馆正在生成回复，请稍后再切换角色');
+        if (c.selectedGroup && c.is_group_generating) throw Error('群聊正在生成中，请稍后再切换角色');
+        const { script } = await modules();
+        if (typeof script?.selectCharacterById !== 'function') {
+            throw Error('当前酒馆版本不支持直接切换角色');
+        }
+        let idx = (ctx().characters || []).findIndex((ch) => ch && ch.avatar === avatar);
+        if (idx < 0 && typeof script.getCharacters === 'function') {
+            await script.getCharacters();
+            idx = (ctx().characters || []).findIndex((ch) => ch && ch.avatar === avatar);
+        }
+        if (idx < 0) throw Error('酒馆角色列表中找不到该角色卡：' + avatar);
+        await script.selectCharacterById(String(idx), { switchMenu: false });
+        const after = ctx();
+        const currentAvatar = after.characters?.[after.characterId]?.avatar || '';
+        if (currentAvatar !== avatar) {
+            throw Error('酒馆当前忙或正在保存聊天，未能完成角色切换');
+        }
+        return await listCharacters({ refresh: false });
+    }
+
     return {
         list: listCharacters,
         read: readCharacter,
@@ -394,5 +418,6 @@ export function createCharacterHost({ ctx, post, cleanFetchGetter, modules, back
         editAvatar,
         setWorldBindings,
         setTags,
+        select: selectCharacter,
     };
 }

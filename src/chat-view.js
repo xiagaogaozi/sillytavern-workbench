@@ -791,6 +791,12 @@ export function createChatController(hostApi) {
 
         const slice = floors.slice(0, st.dirLimit);
         const hasMore = slice.length < floors.length;
+        const isCurrentChat = Boolean(
+            st.catalog?.currentAvatar &&
+                c.avatar === st.catalog.currentAvatar &&
+                st.catalog?.currentChatId &&
+                (st.catalog.currentChatId === c.fileId || st.catalog.currentChatId === c.fileName),
+        );
 
         col.innerHTML = `
             <div class="panel-head">
@@ -800,6 +806,12 @@ export function createChatController(hostApi) {
                     ${statusBadge}
                 </div>
                 <div class="panel-head-actions">
+                    ${iconBtn(
+                        'play',
+                        isCurrentChat ? '酒馆当前已打开此对话' : '切换酒馆主窗口到此对话',
+                        'data-chat-mid="activate"',
+                        isCurrentChat ? 'sm active' : 'sm',
+                    )}
                     ${iconBtn('save', '保存并应用 (Ctrl+S)', 'data-chat-mid="save"', 'sm primary')}
                     ${iconBtn('rename', '重命名聊天文件', 'data-chat-mid="rename"', 'sm')}
                     ${iconBtn('more', '更多聊天操作', 'data-chat-mid="more"', 'sm')}
@@ -899,8 +911,31 @@ export function createChatController(hostApi) {
             </div>
         `;
 
+        const activateCurrentChat = async () => {
+            if (!st.active) return;
+            if (st.active.manualEdits.size || st.active.deletedFloors.size) {
+                const ok = await modal(
+                    '切换会话前需先保存',
+                    '<p>当前聊天记录有未保存修改，是否先保存并应用再切换酒馆主窗口？</p>',
+                    { submit: '先保存并继续' },
+                );
+                if (!ok) return;
+                await saveActiveChat();
+                if (st.active.manualEdits.size || st.active.deletedFloors.size) return;
+            }
+            const res = await chatCall('switchChat', { avatar: c.avatar, fileId: c.fileId });
+            if (st.catalog) {
+                st.catalog.currentAvatar = res?.currentAvatar || c.avatar;
+                st.catalog.currentChatId = res?.currentChatId || c.fileId;
+            }
+            await ensureCatalog(true);
+            await hostApi.onSwitchHost?.();
+            notify('已切换酒馆当前会话：「' + c.fileId + '」');
+        };
+
         // 顶部与快捷操作
         const midActions = {
+            activate: () => activateCurrentChat(),
             save: () => saveActiveChat(),
             rename: () => renameActiveChat(),
             import: () => importChatDialog(),

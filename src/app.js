@@ -119,6 +119,19 @@ const chatCtrl = createChatController({
     onHistoryChange() {
         renderHeaderTabs();
     },
+    async onSwitchHost() {
+        try {
+            runtime.lists = await rpc('documents.list');
+        } catch {}
+        if (charCatalog) {
+            try {
+                const res = await charCall('list', { refresh: false });
+                if (res) charCatalog = res;
+            } catch {}
+        }
+        renderNavPanel();
+        renderFooter();
+    },
     showMenu(anchor, items) {
         showPopMenu(anchor, items);
     },
@@ -2385,6 +2398,29 @@ function renderSingleListPanel() {
           ? '<span class="badge badge-live" title="绿灯：来自酒馆/数据库当前实际配置，尚未保存到工作台预设库"><span class="lamp-dot is-live"></span>当前生效</span>'
           : '<span class="badge">已同步</span>';
 
+    let activateActive = false;
+    let activateTitle = '切换到酒馆当前生效';
+    if (d.kind === 'preset') {
+        activateActive = Boolean(d.sourceName && runtime.lists?.currentPreset === d.sourceName);
+        activateTitle = activateActive ? '当前已为酒馆激活预设' : '设为酒馆当前预设';
+    } else if (d.kind === 'worldbook') {
+        activateActive = Boolean(d.sourceName && (runtime.lists?.global || []).includes(d.sourceName));
+        activateTitle = activateActive ? '已绑定全局世界书（点击解绑）' : '点击绑定为全局世界书';
+    } else if (isChar) {
+        activateActive = Boolean(d.avatar && charCatalog?.currentAvatar === d.avatar);
+        activateTitle = activateActive ? '当前已为酒馆激活角色' : '切换到酒馆当前角色';
+    } else if (isDb) {
+        const dbCat = dbCatalogCache.get(d.kind);
+        activateActive = Boolean(d.sourceName && dbCat?.matchedActive && dbCat?.activeName === d.sourceName);
+        activateTitle = activateActive ? '当前已应用此数据库预设（点击重新应用）' : '应用到酒馆数据库';
+    }
+    const activateBtnHtml = iconBtn(
+        'play',
+        activateTitle,
+        'data-doc-act="activate"',
+        activateActive ? 'sm active' : 'sm',
+    );
+
     col.innerHTML = `
         <div class="panel-head">
             <div class="panel-head-title">
@@ -2393,6 +2429,7 @@ function renderSingleListPanel() {
                 ${statusBadge}
             </div>
             <div class="panel-head-actions">
+                ${activateBtnHtml}
                 ${iconBtn('save', '保存并应用 (Ctrl+S)', 'data-doc-act="save"', 'sm primary')}
                 ${iconBtn('saveAs', '另存为副本', 'data-doc-act="save-as"', 'sm')}
                 ${iconBtn('rename', '重命名', 'data-doc-act="rename"', 'sm')}
@@ -2510,6 +2547,7 @@ function wireSingleListEvents(col, tab, d, list, hits) {
     // 文档头与次栏唯一入口动作
     const isChar = isCharacterKind(d.kind);
     const docActions = {
+        activate: () => actions.activateInHost(d),
         save: () => actions.saveDraft(d, false),
         rename: () => actions.renameDocument(d, tab),
         'save-as': () => actions.saveDraft(d, true),
