@@ -349,14 +349,14 @@ export function createChatController(hostApi) {
         notify('已导出标准聊天记录版 (.jsonl)');
     }
 
-    async function saveActiveChat() {
+    async function saveActiveChat({ suppressAutoClose = false } = {}) {
         if (!st.active) throw Error('没有已打开的聊天记录');
         const hasFilter = st.filter.includeTags.length > 0 || st.filter.excludeTags.length > 0;
         const editCount = st.active.manualEdits.size;
         const delCount = st.active.deletedFloors.size;
         if (!editCount && !delCount && !hasFilter) {
             notify('当前没有需要保存的改动');
-            return;
+            return false;
         }
 
         let mode = 'edits';
@@ -377,7 +377,7 @@ export function createChatController(hostApi) {
                 ) + '<p class="muted">保存时酒馆会自动在 backups 目录保留旧版本备份。</p>',
                 { submit: '保存并应用' },
             );
-            if (!v) return;
+            if (!v) return false;
             mode = v.mode;
         } else {
             const ok = await modal(
@@ -385,7 +385,7 @@ export function createChatController(hostApi) {
                 `<p>即将写回手动编辑的 <strong>${editCount}</strong> 楼${delCount ? `并移除 <strong>${delCount}</strong> 楼` : ''}，酒馆将自动创建备份。</p>`,
                 { submit: '保存并应用' },
             );
-            if (!ok) return;
+            if (!ok) return false;
         }
 
         const nextMessages = [];
@@ -433,6 +433,10 @@ export function createChatController(hostApi) {
         await ensureCatalog(true);
         hostApi.onHistoryChange?.();
         notify('聊天记录已保存' + (res.isCurrent ? '（这是当前对话，如正在聊天请刷新对话生效）' : ''));
+        if (!suppressAutoClose && hostApi.shouldCloseOnSave?.()) {
+            await hostApi.requestClose?.();
+        }
+        return true;
     }
 
     async function renameActiveChat() {
@@ -920,7 +924,7 @@ export function createChatController(hostApi) {
                     { submit: '先保存并继续' },
                 );
                 if (!ok) return;
-                await saveActiveChat();
+                await saveActiveChat({ suppressAutoClose: true });
                 if (st.active.manualEdits.size || st.active.deletedFloors.size) return;
             }
             const res = await chatCall('switchChat', { avatar: c.avatar, fileId: c.fileId });
@@ -931,6 +935,9 @@ export function createChatController(hostApi) {
             await ensureCatalog(true);
             await hostApi.onSwitchHost?.();
             notify('已切换酒馆当前会话：「' + c.fileId + '」');
+            if (hostApi.shouldCloseOnActivate?.()) {
+                await hostApi.requestClose?.();
+            }
         };
 
         // 顶部与快捷操作

@@ -1386,6 +1386,17 @@ pre.diff {
     outline: none; border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft);
 }
 
+.behavior-check-list {
+    display: flex; flex-direction: column; gap: 8px; padding: 4px 2px;
+}
+.behavior-sub-check {
+    padding-left: 22px; border-left: 2px solid var(--line); margin-left: 5px;
+    transition: opacity 0.15s ease;
+}
+.behavior-sub-check.is-disabled {
+    opacity: 0.48;
+}
+
 /* 移动端自适应 */
 .mobile-nav { display: none; }
 @media (max-width: 960px) {

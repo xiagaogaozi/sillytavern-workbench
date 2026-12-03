@@ -640,7 +640,7 @@ export function createActions(ctxApi) {
         notify('已删除「' + d.sourceName + '」（已自动备份）');
     }
 
-    async function saveDraft(d, asNew = false) {
+    async function saveDraft(d, asNew = false, { suppressAutoClose = false, trigger = 'save' } = {}) {
         if (!d) throw Error('没有活动文档');
         if (d.kind === 'character') {
             const create = asNew || !d.avatar;
@@ -650,7 +650,7 @@ export function createActions(ctxApi) {
                     field('name', '新角色卡名称', d.name + (asNew ? ' - 副本' : ''), 'text', { required: true }),
                     { submit: '保存' },
                 );
-                if (!v) return;
+                if (!v) return false;
                 const res = await charCall('saveAs', {
                     sourceAvatar: d.avatar || '',
                     name: v.name.trim(),
@@ -675,7 +675,10 @@ export function createActions(ctxApi) {
                     await ctxApi.addTab(copyDraft);
                 }
                 notify((asNew ? '已另存角色卡副本：「' : '已保存并应用新角色卡：「') + res.name + '」');
-                return;
+                if (!asNew && !suppressAutoClose && ctxApi.shouldCloseOnSave?.()) {
+                    await ctxApi.requestClose?.();
+                }
+                return true;
             }
             const res = await charCall('save', {
                 avatar: d.avatar,
@@ -691,7 +694,10 @@ export function createActions(ctxApi) {
             ctxApi.setCharacterCatalog?.(freshList);
             ctxApi.afterSave(d, { name: res.name, sourceName: res.avatar, asNew: false });
             notify('已保存并应用角色卡：「' + res.name + '」');
-            return;
+            if (!suppressAutoClose && ctxApi.shouldCloseOnSave?.()) {
+                await ctxApi.requestClose?.();
+            }
+            return true;
         }
         let targetName = d.sourceName;
         const create = asNew || !d.sourceName;
@@ -701,7 +707,7 @@ export function createActions(ctxApi) {
                 field('name', '新名称', d.name + (asNew ? ' - 副本' : ''), 'text', { required: true }),
                 { submit: asNew ? '另存为副本' : '保存并应用' },
             );
-            if (!v) return;
+            if (!v) return false;
             targetName = v.name.trim();
         }
         if (!isDatabaseKind(d.kind)) {
@@ -709,7 +715,10 @@ export function createActions(ctxApi) {
             if (!asNew) markSaved(d, res.name, res.raw);
             ctxApi.afterSave(d, { name: res.name, asNew, refreshWorlds: d.kind === 'worldbook' && create });
             notify((asNew ? '已另存副本：「' : '已保存并应用：「') + res.name + '」');
-            return;
+            if (!asNew && !suppressAutoClose && ctxApi.shouldCloseOnSave?.()) {
+                await ctxApi.requestClose?.();
+            }
+            return true;
         }
         const res = await persistDocumentToLibrary(d.kind, d.raw, targetName, { create });
         if (!asNew) {
@@ -727,23 +736,25 @@ export function createActions(ctxApi) {
                     '」' +
                     (res.needsReload ? '（顶部可一键刷新酒馆同步内存）' : ''),
             );
-            return;
+            return true;
         }
         notify('已保存到预设库，请确认应用范围或差异预览…');
-        await applyDatabaseDraft(d, { skipSaveCheck: true });
+        return await applyDatabaseDraft(d, { skipSaveCheck: true, suppressAutoClose, trigger });
     }
 
-    async function applyDatabaseDraft(d, { skipSaveCheck = false } = {}) {
-        if (!d || !isDatabaseKind(d.kind)) return;
+    async function applyDatabaseDraft(
+        d,
+        { skipSaveCheck = false, suppressAutoClose = false, trigger = 'activate' } = {},
+    ) {
+        if (!d || !isDatabaseKind(d.kind)) return false;
         if (!skipSaveCheck && (!d.sourceName || dirty(d))) {
             const autoSave = await modal(
                 '应用前需先保存',
                 '<p>当前草稿有未保存修改，是否先保存到预设库再继续应用？</p>',
                 { submit: '先保存并继续' },
             );
-            if (!autoSave) return;
-            await saveDraft(d, false);
-            return;
+            if (!autoSave) return false;
+            return await saveDraft(d, false, { suppressAutoClose, trigger });
         }
         const caps = ctxApi.dbCaps() || (await dbCall('capabilities'));
         const scopes = caps.scopes?.[d.kind] || ['global'];
@@ -764,7 +775,7 @@ export function createActions(ctxApi) {
                 }),
                 { submit: '预览差异' },
             );
-            if (!c) return;
+            if (!c) return false;
             chosenScope = c.scope;
         }
         const preview = await dbCall('previewApply', {
@@ -801,7 +812,7 @@ export function createActions(ctxApi) {
                     : ''),
             { wide: true, submit: '备份并应用' },
         );
-        if (!confirmed) return;
+        if (!confirmed) return false;
         const result = await dbCall('apply', {
             token: preview.token,
             confirmedDestructive: true,
@@ -813,12 +824,18 @@ export function createActions(ctxApi) {
         if (ctxApi.afterApply) await ctxApi.afterApply(d, result);
         else ctxApi.refreshView();
         notify('应用成功：「' + d.name + '」' + (result.needsReload ? '（点击顶部横幅一键刷新酒馆生效）' : ''));
+        if (!suppressAutoClose) {
+            const shouldClose =
+                trigger === 'save' ? ctxApi.shouldCloseOnSave?.() : ctxApi.shouldCloseOnActivate?.();
+            if (shouldClose) await ctxApi.requestClose?.();
+        }
+        return true;
     }
 
     async function activateInHost(d) {
         if (!d) return;
         if (isDatabaseKind(d.kind)) {
-            return applyDatabaseDraft(d);
+            return applyDatabaseDraft(d, { trigger: 'activate' });
         }
         const isChar = d.kind === 'character';
         const needsSave = isChar ? !d.avatar || dirty(d) : !d.sourceName || dirty(d);
@@ -830,13 +847,14 @@ export function createActions(ctxApi) {
                 { submit: '先保存并继续' },
             );
             if (!ok) return;
-            await saveDraft(d, false);
+            await saveDraft(d, false, { suppressAutoClose: true });
             if ((isChar ? !d.avatar : !d.sourceName) || dirty(d)) return;
         }
         if (d.kind === 'preset') {
             ctxApi.runtime().lists = await rpc('preset.select', { name: d.sourceName });
             ctxApi.refreshView();
             notify('已切换酒馆当前预设：「' + d.sourceName + '」');
+            if (ctxApi.shouldCloseOnActivate?.()) await ctxApi.requestClose?.();
             return;
         }
         if (d.kind === 'worldbook') {
@@ -849,6 +867,7 @@ export function createActions(ctxApi) {
             });
             ctxApi.refreshView();
             notify((isGlobal ? '已取消全局世界书绑定：「' : '已绑定为全局世界书：「') + d.sourceName + '」');
+            if (ctxApi.shouldCloseOnActivate?.()) await ctxApi.requestClose?.();
             return;
         }
         if (d.kind === 'character') {
@@ -859,6 +878,7 @@ export function createActions(ctxApi) {
             } catch {}
             ctxApi.refreshView();
             notify('已切换酒馆当前角色：「' + d.name + '」');
+            if (ctxApi.shouldCloseOnActivate?.()) await ctxApi.requestClose?.();
         }
     }
 

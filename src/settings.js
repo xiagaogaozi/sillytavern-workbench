@@ -252,7 +252,9 @@ async function channelEditor(
 
 export async function openSettings(env, runtime) {
     const theme = env.config.theme || {},
-        ai = env.config.ai || {};
+        ai = env.config.ai || {},
+        behavior = env.config.behavior || {};
+    let subWbChk = null;
     await modal(
         '工作台设置',
         `<section class="settings-card">
@@ -273,6 +275,22 @@ export async function openSettings(env, runtime) {
             </div>
             <div class="check-grid">
                 ${field('fullscreen', '全屏显示工作台', theme.fullscreen !== false, 'checkbox')}
+            </div>
+        </section>
+
+        <section class="settings-card">
+            <div class="settings-card-head">
+                <strong>${svg('external', 14)} 原生按钮夺舍与自动关闭</strong>
+                <span class="muted">按住 Alt 或 Shift 点击顶栏图标可临时展开酒馆原生栏目</span>
+            </div>
+            <div class="behavior-check-list">
+                ${field('hijackWorldbook', '夺舍酒馆原生「世界书」按钮（点击直接打开/切换到主世界书标签页）', Boolean(behavior.hijackWorldbook), 'checkbox')}
+                <div class="behavior-sub-check" data-sub-world-btn>
+                    ${field('hijackCharWorldButton', '跟随夺舍角色卡「小地球仪」按钮（已绑书时直达对应世界书标签页）', Boolean(behavior.hijackCharWorldButton), 'checkbox')}
+                </div>
+                ${field('hijackPreset', '夺舍酒馆原生「预设」按钮（点击直接打开/切换到当前预设标签页）', Boolean(behavior.hijackPreset), 'checkbox')}
+                ${field('closeOnActivate', '点击顶部 ▶ 切换/激活成功后自动关闭工作台', Boolean(behavior.closeOnActivate), 'checkbox')}
+                ${field('closeOnSave', '点击「保存并应用」(含 Ctrl+S) 成功后自动关闭工作台', Boolean(behavior.closeOnSave), 'checkbox')}
             </div>
         </section>
 
@@ -325,10 +343,31 @@ export async function openSettings(env, runtime) {
                     temperature: Number(v.temperature ?? 0.4),
                     stream: Boolean(v.stream),
                 };
+                env.config.behavior = {
+                    hijackWorldbook: Boolean(v.hijackWorldbook),
+                    hijackCharWorldButton:
+                        v.hijackCharWorldButton !== undefined
+                            ? Boolean(v.hijackCharWorldButton)
+                            : Boolean(subWbChk?.checked),
+                    hijackPreset: Boolean(v.hijackPreset),
+                    closeOnActivate: Boolean(v.closeOnActivate),
+                    closeOnSave: Boolean(v.closeOnSave),
+                };
                 await env.saveConfig();
                 notify('工作台设置已保存');
             },
             onMount: (dialog, close) => {
+                const mainWbChk = $('[name="hijackWorldbook"]', dialog);
+                const subWbWrap = $('[data-sub-world-btn]', dialog);
+                subWbChk = $('[name="hijackCharWorldButton"]', dialog);
+                const syncSubWbState = () => {
+                    const enabled = Boolean(mainWbChk?.checked);
+                    if (subWbChk) subWbChk.disabled = !enabled;
+                    subWbWrap?.classList.toggle('is-disabled', !enabled);
+                };
+                syncSubWbState();
+                mainWbChk?.addEventListener('change', syncSubWbState);
+
                 const renderChannels = () => {
                     $('[data-channels]', dialog).innerHTML =
                         (env.config.channels || [])

@@ -135,6 +135,9 @@ const chatCtrl = createChatController({
     showMenu(anchor, items) {
         showPopMenu(anchor, items);
     },
+    shouldCloseOnSave: () => Boolean(config?.behavior?.closeOnSave),
+    shouldCloseOnActivate: () => Boolean(config?.behavior?.closeOnActivate),
+    requestClose: () => closeWorkbench(),
 });
 
 async function openChatsForCharacter(avatar, charName) {
@@ -727,6 +730,9 @@ const actions = createActions({
         renderBanner();
     },
     refreshView: () => renderAll(),
+    shouldCloseOnSave: () => Boolean(config?.behavior?.closeOnSave),
+    shouldCloseOnActivate: () => Boolean(config?.behavior?.closeOnActivate),
+    requestClose: () => closeWorkbench(),
 });
 
 async function addTab(draft, opts = {}) {
@@ -3419,7 +3425,14 @@ document.addEventListener('keydown', (e) => {
                     if (td) targets.push({ id, draft: td });
                 }
                 if (!targets.length) throw Error('没有可保存的对比文档');
-                for (const item of targets) await actions.saveDraft(item.draft, false);
+                let savedCount = 0;
+                for (const item of targets) {
+                    const ok = await actions.saveDraft(item.draft, false, { suppressAutoClose: true });
+                    if (ok) savedCount++;
+                }
+                if (savedCount > 0 && config?.behavior?.closeOnSave) {
+                    await closeWorkbench();
+                }
             })();
         } else {
             run(() => actions.saveDraft(activeDraft(), false))();
@@ -3443,12 +3456,67 @@ document.addEventListener('keydown', (e) => {
     }
 });
 
-onHost('opened', async () => {
+async function handleLaunchTarget(target) {
+    if (!target || !target.kind) return;
+    state.compare.enabled = false;
+    navPaneMode = 'library';
+    navLibKind = target.kind;
+    const lists = runtime.lists || {};
+    if (target.kind === 'preset') {
+        const presetName = target.name || lists.currentPreset || '';
+        if (presetName && (lists.presets || []).includes(presetName)) {
+            await actions.openExistingTab('preset', presetName);
+            return;
+        }
+        const cur = activeTab();
+        const openPreset =
+            (cur?.kind === 'preset' ? cur : null) ||
+            [...state.tabs].reverse().find((t) => t.kind === 'preset');
+        if (openPreset) {
+            await activateTab(openPreset.id);
+            return;
+        }
+        await actions.createNewDocumentTab('preset');
+        return;
+    }
+    if (target.kind === 'worldbook') {
+        const worldbooks = lists.worldbooks || [];
+        const candidates = [
+            target.name,
+            lists.mainWorld,
+            lists.chatWorld,
+            ...(lists.global || []),
+        ].filter(Boolean);
+        const chosenBook = candidates.find((b) => worldbooks.includes(b));
+        if (chosenBook) {
+            await actions.openExistingTab('worldbook', chosenBook);
+            return;
+        }
+        const cur = activeTab();
+        const openWb =
+            (cur?.kind === 'worldbook' ? cur : null) ||
+            [...state.tabs].reverse().find((t) => t.kind === 'worldbook');
+        if (openWb) {
+            await activateTab(openWb.id);
+            return;
+        }
+        await actions.createNewDocumentTab('worldbook');
+    }
+}
+
+onHost('opened', async (payload) => {
     try {
         runtime = await rpc('init', { fast: true });
         config = runtime.config || {};
         applyTheme(runtime.theme);
-        if (state.activeTabId) await ensureDraftLoaded(state.activeTabId);
+        const launchTarget =
+            (payload && typeof payload === 'object' ? payload.launchTarget : null) ||
+            runtime.launchTarget;
+        if (launchTarget) {
+            await handleLaunchTarget(launchTarget);
+        } else if (state.activeTabId) {
+            await ensureDraftLoaded(state.activeTabId);
+        }
         renderAll();
         if (navPaneMode === 'characters' || isCharacterKind(activeTab()?.kind)) {
             void ensureCharacterCatalog(true);
@@ -3482,15 +3550,19 @@ try {
     applyTheme(runtime.theme);
     mountShell();
 
-    const toLoad = new Set();
-    if (state.compare.enabled) {
-        if (state.compare.leftTabId) toLoad.add(state.compare.leftTabId);
-        if (state.compare.rightTabId) toLoad.add(state.compare.rightTabId);
-    } else if (state.activeTabId) {
-        toLoad.add(state.activeTabId);
-        if (isCharacterKind(activeTab()?.kind)) navPaneMode = 'characters';
+    if (runtime.launchTarget) {
+        await handleLaunchTarget(runtime.launchTarget);
+    } else {
+        const toLoad = new Set();
+        if (state.compare.enabled) {
+            if (state.compare.leftTabId) toLoad.add(state.compare.leftTabId);
+            if (state.compare.rightTabId) toLoad.add(state.compare.rightTabId);
+        } else if (state.activeTabId) {
+            toLoad.add(state.activeTabId);
+            if (isCharacterKind(activeTab()?.kind)) navPaneMode = 'characters';
+        }
+        await Promise.all([...toLoad].map((id) => ensureDraftLoaded(id)));
     }
-    await Promise.all([...toLoad].map((id) => ensureDraftLoaded(id)));
     renderAll();
     if (navPaneMode === 'characters') void ensureCharacterCatalog(false);
 

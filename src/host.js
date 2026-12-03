@@ -36,12 +36,15 @@ let frame,
     cleanFetch,
     activeGeneration,
     saveQueue = Promise.resolve(),
-    activeEntries = [];
+    activeEntries = [],
+    pendingLaunchTarget = null,
+    hostCaptureBound = false;
 const ctx = () => window.SillyTavern.getContext();
+const hostFetch = (url, init) => (cleanFetch || window.fetch.bind(window))(url, init);
 const send = (event, value) =>
     frame?.contentWindow?.postMessage({ pww: true, token, event, value }, location.origin);
 async function post(url, data, signal) {
-    const response = await cleanFetch(url, {
+    const response = await hostFetch(url, {
         method: 'POST',
         headers: { ...ctx().getRequestHeaders(), 'Content-Type': 'application/json' },
         body: JSON.stringify(data),
@@ -67,7 +70,21 @@ async function modules() {
     return cachedModules;
 }
 function defaultConfig() {
-    return { version: 1, templates: {}, channels: [], theme: {}, togglePresets: {}, backups: [] };
+    return {
+        version: 1,
+        templates: {},
+        channels: [],
+        theme: {},
+        behavior: {
+            hijackWorldbook: false,
+            hijackCharWorldButton: false,
+            hijackPreset: false,
+            closeOnActivate: false,
+            closeOnSave: false,
+        },
+        togglePresets: {},
+        backups: [],
+    };
 }
 function config() {
     return clone(durableConfig || ctx().extensionSettings[KEY] || defaultConfig());
@@ -83,7 +100,7 @@ async function readConfigRecord() {
     const relative = CONFIG_URL.slice(1);
     const existing = await post('/api/files/verify', { urls: [relative] });
     if (!existing?.[relative]) return null;
-    const response = await cleanFetch(CONFIG_URL, { cache: 'no-store' });
+    const response = await hostFetch(CONFIG_URL, { cache: 'no-store' });
     if (response.status === 404) return null;
     if (!response.ok) throw Error('工作台独立配置读取失败：' + response.status);
     const record = await response.json();
@@ -467,7 +484,7 @@ async function generate({ channelId, messages, options = {}, jobId }) {
                     body.custom_exclude_body = yaml.stringify(omit.filter((k) => !protectedFields.has(k)));
             }
         }
-        const response = await cleanFetch('/api/backends/chat-completions/generate', {
+        const response = await hostFetch('/api/backends/chat-completions/generate', {
             method: 'POST',
             headers: { ...ctx().getRequestHeaders(), 'Content-Type': 'application/json' },
             body: JSON.stringify(body),
@@ -570,6 +587,8 @@ const actions = {
     async init({ fast = false } = {}) {
         if (!durableConfig || !fast) await loadConfig();
         const c = ctx();
+        const launchTarget = pendingLaunchTarget;
+        pendingLaunchTarget = null;
         return {
             config: config(),
             lists: await listDocuments({ refreshWorlds: false }),
@@ -581,6 +600,7 @@ const actions = {
             spreset: !!window.SPresetEditorBridge,
             activeEntries,
             theme: readTheme(),
+            launchTarget,
         };
     },
     async 'documents.list'({ refresh } = {}) {
@@ -698,7 +718,7 @@ const actions = {
             !/^\/user\/files\/pww-backup-[a-z0-9-]{10,100}\.json$/i.test(url.pathname)
         )
             throw Error('备份路径不属于本工作台');
-        const r = await cleanFetch(url);
+        const r = await hostFetch(url);
         if (!r.ok) throw Error('读取备份失败');
         return { ...item, raw: await r.json() };
     },
@@ -810,12 +830,17 @@ function sizeWindow() {
     overlay.style.top = (v?.offsetTop || 0) + 'px';
     overlay.style.left = (v?.offsetLeft || 0) + 'px';
 }
-function openWorkbench() {
+function openWorkbench(launchTarget = null) {
+    if (launchTarget && typeof launchTarget === 'object' && launchTarget.kind) {
+        pendingLaunchTarget = { kind: String(launchTarget.kind), name: String(launchTarget.name || '') };
+    }
     if (overlay) {
         overlay.style.display = 'block';
         sizeWindow();
         send('theme', readTheme());
-        send('opened', true);
+        const target = pendingLaunchTarget;
+        pendingLaunchTarget = null;
+        send('opened', target ? { launchTarget: target } : true);
         return;
     }
     token = uuid();
@@ -847,15 +872,69 @@ function openWorkbench() {
         send('theme', readTheme());
     });
 }
+function handleHostCaptureClick(e) {
+    if (!e.isTrusted || (e.button && e.button !== 0)) return;
+    if (e.altKey || e.shiftKey || e.ctrlKey || e.metaKey) return;
+    const target = e.target;
+    if (!(target instanceof Element) || overlay?.contains(target)) return;
+    const beh = config().behavior || {};
+
+    if (beh.hijackPreset && target.closest('#ai-config-button > .drawer-toggle')) {
+        e.preventDefault();
+        e.stopPropagation();
+        e.stopImmediatePropagation();
+        openWorkbench({ kind: 'preset' });
+        return;
+    }
+
+    if (beh.hijackWorldbook && target.closest('#WI-SP-button > .drawer-toggle')) {
+        e.preventDefault();
+        e.stopPropagation();
+        e.stopImmediatePropagation();
+        openWorkbench({ kind: 'worldbook' });
+        return;
+    }
+
+    const worldBtn =
+        beh.hijackWorldbook && beh.hijackCharWorldButton ? target.closest('#world_button') : null;
+    if (worldBtn) {
+        const c = ctx();
+        const jqChid = window.jQuery?.('#set_character_world')?.data?.('chid');
+        const chid =
+            jqChid !== undefined && jqChid !== null && jqChid !== -1 ? jqChid : c.characterId;
+        const worldName =
+            chid !== undefined && chid !== null && chid !== -1
+                ? c.characters?.[chid]?.data?.extensions?.world || ''
+                : '';
+        const knownWorlds = cachedModules?.world?.world_names;
+        const isValidBound = Boolean(
+            worldName &&
+                (Array.isArray(knownWorlds)
+                    ? knownWorlds.includes(worldName)
+                    : worldBtn.classList.contains('world_set')),
+        );
+        if (isValidBound) {
+            e.preventDefault();
+            e.stopPropagation();
+            e.stopImmediatePropagation();
+            openWorkbench({ kind: 'worldbook', name: worldName });
+        }
+    }
+}
 export function startWorkbench() {
     if (document.getElementById('pww-open')) return;
+    void loadConfig().catch(() => {});
+    if (!hostCaptureBound) {
+        window.addEventListener('click', handleHostCaptureClick, true);
+        hostCaptureBound = true;
+    }
     const button = document.createElement('div');
     button.id = 'pww-open';
     button.className = 'list-group-item flex-container flexGap5';
     button.setAttribute('role', 'button');
     button.tabIndex = 0;
     button.innerHTML = '<i class="fa-solid fa-book-open" aria-hidden="true"></i><span>' + TITLE + '</span>';
-    button.addEventListener('click', openWorkbench);
+    button.addEventListener('click', () => openWorkbench());
     button.addEventListener('keydown', (e) => {
         if (e.key === 'Enter') openWorkbench();
     });
