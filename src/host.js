@@ -873,7 +873,13 @@ const actions = {
         return result;
     },
     async tokens({ text }) {
-        return ctx().getTokenCountAsync ? ctx().getTokenCountAsync(text) : Math.ceil(text.length / 3);
+        return ctx().getTokenCountAsync ? ctx().getTokenCountAsync(text) : Math.ceil(String(text || '').length / 3);
+    },
+    async 'tokens.batch'({ texts }) {
+        const list = Array.isArray(texts) ? texts : [];
+        const fn = ctx().getTokenCountAsync;
+        if (!fn) return list.map((t) => Math.ceil(String(t || '').length / 3));
+        return Promise.all(list.map((t) => (t ? fn(String(t)) : 0)));
     },
     'special.preview'({ data }) {
         if (!window.SPresetMessageInjection?.previewMessageInjectionData)
@@ -970,7 +976,6 @@ function openWorkbench(launchTarget = null) {
 }
 function handleHostCaptureClick(e) {
     if (!e.isTrusted || (e.button && e.button !== 0)) return;
-    if (e.altKey || e.shiftKey || e.ctrlKey || e.metaKey) return;
     const target = e.target;
     if (!(target instanceof Element) || overlay?.contains(target)) return;
     const beh = config().behavior || {};

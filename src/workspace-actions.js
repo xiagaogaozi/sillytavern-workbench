@@ -118,14 +118,12 @@ export function describeWorldbookBinding(lists, name) {
         badgeText = activeTags.join('·');
     } else if (isBound) {
         badgeKind = 'bound';
-        if (characters.length === 1 && personas.length === 0) {
-            badgeText = '绑·' + shortRefLabel(characters[0].name);
-        } else if (characters.length > 1 && personas.length === 0) {
-            badgeText = `已绑·${characters.length}角色`;
-        } else if (characters.length === 0 && personas.length === 1) {
-            badgeText = '人设·' + shortRefLabel(personas[0].name);
+        const total = characters.length + personas.length;
+        const firstName = characters[0]?.name || personas[0]?.name || '';
+        if (firstName) {
+            badgeText = total > 1 ? `${shortRefLabel(firstName)} +${total - 1}` : shortRefLabel(firstName);
         } else {
-            badgeText = `已绑·${characters.length + personas.length}处`;
+            badgeText = '已绑定';
         }
     }
 
@@ -1484,9 +1482,244 @@ export function createActions(ctxApi) {
         notify('绑定已更新');
     }
 
+    async function openPresetParamsDialog(d) {
+        if (!d || d.kind !== 'preset') throw Error('仅预设文档支持修改采样与全局参数');
+        const r = d.raw || {};
+        const rangeField = (name, label, val, { min, max, step = 0.01 }) => {
+            const num = val ?? min;
+            const clamped = Math.min(max, Math.max(min, Number(num) || 0));
+            return `<div class="field">
+                <label><span>${esc(label)}</span></label>
+                <div class="range-pair">
+                    <input type="range" data-range-for="${esc(name)}" min="${min}" max="${max}" step="${step}" value="${esc(clamped)}">
+                    <input type="number" name="${esc(name)}" data-type="number" min="${min}" step="any" value="${esc(num)}">
+                </div>
+            </div>`;
+        };
+        const postfixEncode = (v) =>
+            v === ' ' ? 'space' : v === '\n' ? 'nl' : v === '\n\n' ? 'nl2' : 'none';
+        const postfixDecode = (k) =>
+            ({ space: ' ', nl: '\n', nl2: '\n\n', none: '' })[k] ?? '';
+
+        const bodyHtml = `
+            <section class="settings-card">
+                <div class="settings-card-head">
+                    <strong>上下文与采样参数</strong>
+                    <span class="muted">滑块与右侧数字框实时联动，支持手动输入更大数值</span>
+                </div>
+                <div class="inspector-grid">
+                    ${rangeField('openai_max_context', '上下文长度 (tokens)', r.openai_max_context ?? 4095, { min: 512, max: 200000, step: 128 })}
+                    ${rangeField('openai_max_tokens', '最大回复长度 (tokens)', r.openai_max_tokens ?? 300, { min: 1, max: 32768, step: 16 })}
+                    ${rangeField('temperature', '温度 (Temperature)', r.temperature ?? 1.0, { min: 0, max: 2, step: 0.01 })}
+                    ${rangeField('top_p', 'Top P', r.top_p ?? 1.0, { min: 0, max: 1, step: 0.01 })}
+                    ${rangeField('top_k', 'Top K', r.top_k ?? 0, { min: 0, max: 500, step: 1 })}
+                    ${rangeField('frequency_penalty', '频率惩罚 (Frequency Penalty)', r.frequency_penalty ?? 0, { min: -2, max: 2, step: 0.01 })}
+                    ${rangeField('presence_penalty', '存在惩罚 (Presence Penalty)', r.presence_penalty ?? 0, { min: -2, max: 2, step: 0.01 })}
+                    ${rangeField('repetition_penalty', '重复惩罚 (Repetition Penalty)', r.repetition_penalty ?? 1, { min: 1, max: 2, step: 0.01 })}
+                    ${rangeField('min_p', 'Min P', r.min_p ?? 0, { min: 0, max: 1, step: 0.001 })}
+                    ${rangeField('top_a', 'Top A', r.top_a ?? 0, { min: 0, max: 1, step: 0.001 })}
+                    ${field('seed', '随机种子 Seed（-1 为随机）', r.seed ?? -1, 'number')}
+                    ${field('n', '每次生成回复数 (n)', r.n ?? 1, 'number')}
+                </div>
+                <div class="check-grid">
+                    ${field('max_context_unlocked', '解锁最大上下文上限', Boolean(r.max_context_unlocked), 'checkbox')}
+                </div>
+            </section>
+
+            <section class="settings-card">
+                <div class="settings-card-head"><strong>流式、推理与请求行为</strong></div>
+                <div class="check-grid">
+                    ${field('stream_openai', '流式传输 (Streaming)', Boolean(r.stream_openai), 'checkbox')}
+                    ${field('show_thoughts', '请求模型思考过程', r.show_thoughts !== false, 'checkbox')}
+                    ${field('squash_system_messages', '合并连续系统消息', Boolean(r.squash_system_messages), 'checkbox')}
+                    ${field('use_sysprompt', '使用系统提示词 (Claude/Gemini)', Boolean(r.use_sysprompt), 'checkbox')}
+                    ${field('continue_prefill', '继续预填充 (Continue Prefill)', Boolean(r.continue_prefill), 'checkbox')}
+                    ${field('function_calling', '启用函数调用', Boolean(r.function_calling), 'checkbox')}
+                    ${field('enable_web_search', '启用联网搜索', Boolean(r.enable_web_search), 'checkbox')}
+                    ${field('media_inlining', '发送内联媒体', r.media_inlining !== false, 'checkbox')}
+                    ${field('request_images', '请求内联图片', Boolean(r.request_images), 'checkbox')}
+                </div>
+                <div class="inspector-grid">
+                    ${field('reasoning_effort', '思考强度 (Reasoning Effort)', r.reasoning_effort || 'auto', 'select', {
+                        choices: [
+                            ['auto', 'Auto'],
+                            ['min', 'Minimum'],
+                            ['low', 'Low'],
+                            ['medium', 'Medium'],
+                            ['high', 'High'],
+                            ['max', 'Maximum'],
+                        ],
+                    })}
+                    ${field('verbosity', '输出详略度 (Verbosity)', r.verbosity || 'auto', 'select', {
+                        choices: [
+                            ['auto', 'Auto'],
+                            ['low', 'Low'],
+                            ['medium', 'Medium'],
+                            ['high', 'High'],
+                        ],
+                    })}
+                    ${field('custom_prompt_post_processing', '提示词后处理', r.custom_prompt_post_processing ?? '', 'select', {
+                        choices: [
+                            ['', '无 (None)'],
+                            ['merge_tools', '合并连续角色（含工具）'],
+                            ['semi_tools', '半严格交替（含工具）'],
+                            ['strict_tools', '严格交替（含工具）'],
+                            ['merge', '合并连续角色（无工具）'],
+                            ['semi', '半严格交替（无工具）'],
+                            ['strict', '严格交替（无工具）'],
+                            ['single', '单条用户消息（无工具）'],
+                        ],
+                    })}
+                    ${field('names_behavior', '角色名行为', String(r.names_behavior ?? 0), 'select', {
+                        choices: [
+                            ['-1', '不添加 (-1)'],
+                            ['0', '默认 (0)'],
+                            ['1', 'Completion 对象 (1)'],
+                            ['2', '消息正文前缀 (2)'],
+                        ],
+                    })}
+                    ${field('continue_postfix', '继续后缀', postfixEncode(r.continue_postfix ?? ' '), 'select', {
+                        choices: [
+                            ['none', '无'],
+                            ['space', '空格'],
+                            ['nl', '换行'],
+                            ['nl2', '双换行'],
+                        ],
+                    })}
+                    ${field('tool_call_recurse_limit', '工具调用递归上限', r.tool_call_recurse_limit ?? 5, 'number')}
+                    ${field('tool_reasoning_mode', '交错思考模式', r.tool_reasoning_mode || 'disabled', 'select', {
+                        choices: [
+                            ['disabled', '关闭'],
+                            ['since_last_user', '自上次用户消息'],
+                            ['active_chain', '当前工具链'],
+                        ],
+                    })}
+                    ${field('inline_image_quality', '内联图片质量', r.inline_image_quality || 'auto', 'select', {
+                        choices: [
+                            ['auto', 'Auto'],
+                            ['low', 'Low'],
+                            ['high', 'High'],
+                        ],
+                    })}
+                    ${field('openrouter_middleout', 'OpenRouter Middle-out', r.openrouter_middleout || 'on', 'select', {
+                        choices: [
+                            ['auto', 'Auto'],
+                            ['on', '允许 (Allow)'],
+                            ['off', '禁止 (Forbid)'],
+                        ],
+                    })}
+                </div>
+            </section>
+
+            <details class="insp-fold">
+                <summary>辅助提示词、预填充与格式模板</summary>
+                <div class="inspector-grid" style="margin-top:8px">
+                    ${field('assistant_prefill', '助手预填充 (Assistant Prefill)', r.assistant_prefill || '', 'textarea', { rows: 2 })}
+                    ${field('assistant_impersonation', '扮演预填充 (Impersonation Prefill)', r.assistant_impersonation || '', 'textarea', { rows: 2 })}
+                    ${field('impersonation_prompt', '扮演提示词 (Impersonation)', r.impersonation_prompt || '', 'textarea', { rows: 2 })}
+                    ${field('continue_nudge_prompt', '继续轻推提示词 (Continue Nudge)', r.continue_nudge_prompt || '', 'textarea', { rows: 2 })}
+                    ${field('group_nudge_prompt', '群聊轻推提示词 (Group Nudge)', r.group_nudge_prompt || '', 'textarea', { rows: 2 })}
+                    ${field('send_if_empty', '空消息替换文本', r.send_if_empty || '', 'textarea', { rows: 2 })}
+                    ${field('new_chat_prompt', '新聊天提示词', r.new_chat_prompt || '', 'textarea', { rows: 2 })}
+                    ${field('new_group_chat_prompt', '新群聊提示词', r.new_group_chat_prompt || '', 'textarea', { rows: 2 })}
+                    ${field('new_example_chat_prompt', '新示例对话提示词', r.new_example_chat_prompt || '', 'textarea', { rows: 2 })}
+                    ${field('wi_format', '世界书格式模板 (wi_format)', r.wi_format || '', 'textarea', { rows: 2 })}
+                    ${field('scenario_format', '场景格式模板 (scenario_format)', r.scenario_format || '', 'textarea', { rows: 2 })}
+                    ${field('personality_format', '性格格式模板 (personality_format)', r.personality_format || '', 'textarea', { rows: 2 })}
+                </div>
+            </details>`;
+
+        const v = await modal('预设采样与全局参数 · ' + d.name, bodyHtml, {
+            wide: true,
+            submit: '应用到草稿',
+            onMount(dialog) {
+                for (const slider of $$('[data-range-for]', dialog)) {
+                    const target = $(`[name="${CSS.escape(slider.dataset.rangeFor)}"]`, dialog);
+                    if (!target) continue;
+                    slider.addEventListener('input', () => {
+                        target.value = slider.value;
+                    });
+                    target.addEventListener('input', () => {
+                        const val = Number(target.value);
+                        if (!Number.isNaN(val)) {
+                            const min = Number(slider.min);
+                            const max = Number(slider.max);
+                            slider.value = String(Math.min(max, Math.max(min, val)));
+                        }
+                    });
+                }
+            },
+        });
+        if (!v) return;
+        commit(d, '修改预设采样与全局参数', () => {
+            const numKeys = [
+                'openai_max_context',
+                'openai_max_tokens',
+                'temperature',
+                'top_p',
+                'top_k',
+                'frequency_penalty',
+                'presence_penalty',
+                'repetition_penalty',
+                'min_p',
+                'top_a',
+                'seed',
+                'n',
+                'tool_call_recurse_limit',
+            ];
+            for (const k of numKeys) {
+                if (v[k] !== null && v[k] !== undefined && !Number.isNaN(v[k])) {
+                    d.raw[k] = Number(v[k]);
+                }
+            }
+            d.raw.names_behavior = Number(v.names_behavior ?? 0);
+            d.raw.continue_postfix = postfixDecode(v.continue_postfix);
+            const boolKeys = [
+                'max_context_unlocked',
+                'stream_openai',
+                'show_thoughts',
+                'squash_system_messages',
+                'use_sysprompt',
+                'continue_prefill',
+                'function_calling',
+                'enable_web_search',
+                'media_inlining',
+                'request_images',
+            ];
+            for (const k of boolKeys) d.raw[k] = Boolean(v[k]);
+            const strKeys = [
+                'reasoning_effort',
+                'verbosity',
+                'custom_prompt_post_processing',
+                'tool_reasoning_mode',
+                'inline_image_quality',
+                'openrouter_middleout',
+                'assistant_prefill',
+                'assistant_impersonation',
+                'impersonation_prompt',
+                'continue_nudge_prompt',
+                'group_nudge_prompt',
+                'send_if_empty',
+                'new_chat_prompt',
+                'new_group_chat_prompt',
+                'new_example_chat_prompt',
+                'wi_format',
+                'scenario_format',
+                'personality_format',
+            ];
+            for (const k of strKeys) {
+                if (v[k] !== undefined) d.raw[k] = String(v[k]);
+            }
+        });
+        ctxApi.markMutated(d);
+        notify('预设采样与全局参数已写入草稿（记得点击保存并应用）');
+    }
+
     async function tokenStatsDialog(d) {
         if (!d) throw Error('没有活动文档');
         const list = entries(d);
+        const estTok = (text) => (text ? Math.ceil(String(text).length / 3) : 0);
+
         if (d.kind === 'character') {
             const permanentIds = new Set([
                 'description',
@@ -1497,65 +1730,181 @@ export function createActions(ctxApi) {
                 'post_history_instructions',
                 'depth_prompt',
             ]);
-            const permText = list
-                .filter((e) => permanentIds.has(e.id))
-                .map((e) => e.content)
-                .join('\n');
-            const firstText = list.find((e) => e.id === 'first_mes')?.content || '';
-            const altList = list.filter((e) => e.isAltGreeting);
-            const allText = list.map((e) => e.content).join('\n');
-            const perItem = await Promise.all(
-                list.map(async (e) => ({
-                    name: e.name,
-                    chars: e.content.length,
-                    tokens: e.content ? Number(await rpc('tokens', { text: e.content })) : 0,
-                })),
-            );
-            const [permTok, firstTok, allTok] = await Promise.all([
-                rpc('tokens', { text: permText }),
-                rpc('tokens', { text: firstText }),
-                rpc('tokens', { text: allText }),
-            ]);
-            await modal(
-                '角色卡 Token 与字符统计 · ' + d.name,
-                `<div class="settings-card">
-                    <div class="settings-row"><span><strong>永久提示词（每轮注入）</strong></span><span><strong>${Number(permTok).toLocaleString()}</strong> tokens（${permText.length.toLocaleString()} 字符）</span></div>
-                    <div class="settings-row"><span><strong>主开场白</strong></span><span><strong>${Number(firstTok).toLocaleString()}</strong> tokens（${firstText.length.toLocaleString()} 字符）</span></div>
-                    <div class="settings-row"><span><strong>整卡合计（含 ${altList.length} 条备选开场白）</strong></span><span><strong>${Number(allTok).toLocaleString()}</strong> tokens（${allText.length.toLocaleString()} 字符）</span></div>
+            const altCount = list.filter((e) => e.isAltGreeting).length;
+            const rows = list.map((e, idx) => ({
+                idx,
+                id: e.id,
+                name: e.name || '未命名字段',
+                chars: (e.content || '').length,
+                content: e.content || '',
+                est: estTok(e.content),
+                isPerm: permanentIds.has(e.id),
+                isFirst: e.id === 'first_mes',
+            }));
+            const sumChars = (pred) => rows.reduce((s, r) => (pred(r) ? s + r.chars : s), 0);
+            const sumEst = (pred) => rows.reduce((s, r) => (pred(r) ? s + r.est : s), 0);
+
+            const bodyHtml = `
+                <div class="settings-card">
+                    <div class="settings-card-head">
+                        <strong>汇总概览</strong>
+                        <span class="muted" data-tok-status>正在精确计算 Token…</span>
+                    </div>
+                    <div class="settings-row">
+                        <span class="tok-label">永久提示词（每轮注入）</span>
+                        <span class="tok-val"><strong data-tok-sum="perm">≈ ${sumEst((r) => r.isPerm).toLocaleString()}</strong> tok · ${sumChars((r) => r.isPerm).toLocaleString()} 字</span>
+                    </div>
+                    <div class="settings-row">
+                        <span class="tok-label">主开场白</span>
+                        <span class="tok-val"><strong data-tok-sum="first">≈ ${sumEst((r) => r.isFirst).toLocaleString()}</strong> tok · ${sumChars((r) => r.isFirst).toLocaleString()} 字</span>
+                    </div>
+                    <div class="settings-row">
+                        <span class="tok-label">整卡合计（含 ${altCount} 条备选开场白）</span>
+                        <span class="tok-val"><strong data-tok-sum="all">≈ ${sumEst(() => true).toLocaleString()}</strong> tok · ${sumChars(() => true).toLocaleString()} 字</span>
+                    </div>
                 </div>
                 <div class="settings-card">
-                    <div class="settings-card-head"><strong>各字段明细</strong></div>
-                    <div class="entry-list" style="max-height:260px;overflow:auto">
-                        ${perItem
+                    <div class="settings-card-head">
+                        <strong>各字段明细</strong>
+                        <span class="badge">${rows.length} 项</span>
+                    </div>
+                    <div class="entry-list tok-detail-list">
+                        ${rows
                             .map(
-                                (it) =>
-                                    `<div class="settings-row"><span>${esc(it.name)}</span><span class="muted">${it.tokens.toLocaleString()} tok · ${it.chars.toLocaleString()} 字</span></div>`,
+                                (r) =>
+                                    `<div class="settings-row">
+                                        <span class="tok-label" title="${esc(r.name)}">${esc(r.name)}</span>
+                                        <span class="tok-val muted"><span data-tok-item="${r.idx}">≈ ${r.est.toLocaleString()}</span> tok · ${r.chars.toLocaleString()} 字</span>
+                                    </div>`,
                             )
                             .join('')}
                     </div>
-                </div>`,
-                { wide: true, submit: null },
-            );
+                </div>`;
+
+            let closed = false;
+            await modal('角色卡 Token 与字符统计 · ' + d.name, bodyHtml, {
+                wide: true,
+                submit: null,
+                onMount(dialog) {
+                    const statusEl = $('[data-tok-status]', dialog);
+                    void (async () => {
+                        try {
+                            const counts = await rpc('tokens.batch', { texts: rows.map((r) => r.content) });
+                            if (closed) return;
+                            let permSum = 0;
+                            let firstSum = 0;
+                            let allSum = 0;
+                            rows.forEach((r, i) => {
+                                const tok = Number(counts?.[i] ?? r.est) || 0;
+                                if (r.isPerm) permSum += tok;
+                                if (r.isFirst) firstSum += tok;
+                                allSum += tok;
+                                const el = $(`[data-tok-item="${r.idx}"]`, dialog);
+                                if (el) el.textContent = tok.toLocaleString();
+                            });
+                            const pEl = $('[data-tok-sum="perm"]', dialog);
+                            const fEl = $('[data-tok-sum="first"]', dialog);
+                            const aEl = $('[data-tok-sum="all"]', dialog);
+                            if (pEl) pEl.textContent = permSum.toLocaleString();
+                            if (fEl) fEl.textContent = firstSum.toLocaleString();
+                            if (aEl) aEl.textContent = allSum.toLocaleString();
+                            if (statusEl) statusEl.textContent = '已完成精确分词';
+                        } catch {
+                            if (!closed && statusEl) statusEl.textContent = '精确分词不可用，已显示预估值';
+                        }
+                    })();
+                },
+            });
+            closed = true;
             return;
         }
-        const enabledText = list
-            .filter((e) => e.enabled)
-            .map((e) => e.content)
-            .join('\n');
-        const allText = list.map((e) => e.content).join('\n');
-        const [enTok, allTok] = await Promise.all([
-            rpc('tokens', { text: enabledText }),
-            rpc('tokens', { text: allText }),
-        ]);
-        await modal(
-            'Token 与字符统计 · ' + d.name,
-            `<div class="db-segment">
-                <div>条目总数：<strong>${list.length}</strong>（已启用 ${list.filter((e) => e.enabled).length} 条）</div>
-                <div>启用条目约：<strong>${Number(enTok).toLocaleString()}</strong> tokens（${enabledText.length.toLocaleString()} 字符）</div>
-                <div>全部条目约：<strong>${Number(allTok).toLocaleString()}</strong> tokens（${allText.length.toLocaleString()} 字符）</div>
-            </div>`,
-            { submit: null },
-        );
+
+        const rows = list.map((e, idx) => ({
+            idx,
+            name: e.name || '未命名条目',
+            enabled: Boolean(e.enabled),
+            content: e.content || '',
+            chars: (e.content || '').length,
+            est: estTok(e.content),
+        }));
+        const enabledRows = rows.filter((r) => r.enabled);
+        const enChars = enabledRows.reduce((s, r) => s + r.chars, 0);
+        const allChars = rows.reduce((s, r) => s + r.chars, 0);
+        const enEst = enabledRows.reduce((s, r) => s + r.est, 0);
+        const allEst = rows.reduce((s, r) => s + r.est, 0);
+
+        const bodyHtml = `
+            <div class="settings-card">
+                <div class="settings-card-head">
+                    <strong>汇总概览</strong>
+                    <span class="muted" data-tok-status>正在精确计算 Token…</span>
+                </div>
+                <div class="settings-row">
+                    <span class="tok-label">条目总数（已启用 ${enabledRows.length} 条）</span>
+                    <span class="tok-val"><strong>${rows.length}</strong> 条</span>
+                </div>
+                <div class="settings-row">
+                    <span class="tok-label">已启用条目合计</span>
+                    <span class="tok-val"><strong data-tok-sum="enabled">≈ ${enEst.toLocaleString()}</strong> tok · ${enChars.toLocaleString()} 字</span>
+                </div>
+                <div class="settings-row">
+                    <span class="tok-label">全部条目合计</span>
+                    <span class="tok-val"><strong data-tok-sum="all">≈ ${allEst.toLocaleString()}</strong> tok · ${allChars.toLocaleString()} 字</span>
+                </div>
+            </div>
+            <div class="settings-card">
+                <div class="settings-card-head">
+                    <strong>条目明细</strong>
+                    <span class="badge">${rows.length} 项</span>
+                </div>
+                <div class="entry-list tok-detail-list">
+                    ${
+                        rows.length
+                            ? rows
+                                  .map(
+                                      (r) =>
+                                          `<div class="settings-row ${r.enabled ? '' : 'is-disabled-row'}">
+                                              <span class="tok-label" title="${esc(r.name)}">${esc(r.name)}</span>
+                                              <span class="tok-val muted"><span data-tok-item="${r.idx}">≈ ${r.est.toLocaleString()}</span> tok · ${r.chars.toLocaleString()} 字</span>
+                                          </div>`,
+                                  )
+                                  .join('')
+                            : '<p class="muted" style="margin:0">暂无条目</p>'
+                    }
+                </div>
+            </div>`;
+
+        let closed = false;
+        await modal('Token 与字符统计 · ' + d.name, bodyHtml, {
+            wide: true,
+            submit: null,
+            onMount(dialog) {
+                const statusEl = $('[data-tok-status]', dialog);
+                void (async () => {
+                    try {
+                        const counts = await rpc('tokens.batch', { texts: rows.map((r) => r.content) });
+                        if (closed) return;
+                        let enSum = 0;
+                        let allSum = 0;
+                        rows.forEach((r, i) => {
+                            const tok = Number(counts?.[i] ?? r.est) || 0;
+                            if (r.enabled) enSum += tok;
+                            allSum += tok;
+                            const el = $(`[data-tok-item="${r.idx}"]`, dialog);
+                            if (el) el.textContent = tok.toLocaleString();
+                        });
+                        const eEl = $('[data-tok-sum="enabled"]', dialog);
+                        const aEl = $('[data-tok-sum="all"]', dialog);
+                        if (eEl) eEl.textContent = enSum.toLocaleString();
+                        if (aEl) aEl.textContent = allSum.toLocaleString();
+                        if (statusEl) statusEl.textContent = '已完成精确分词';
+                    } catch {
+                        if (!closed && statusEl) statusEl.textContent = '精确分词不可用，已显示预估值';
+                    }
+                })();
+            },
+        });
+        closed = true;
     }
 
     async function changeCharacterAvatar(d) {
@@ -1902,6 +2251,7 @@ export function createActions(ctxApi) {
         exportDraft,
         editFoldersDialog,
         openBindingsDialog,
+        openPresetParamsDialog,
         tokenStatsDialog,
         openReceiptsDialog,
         openDocMetaJsonDialog,

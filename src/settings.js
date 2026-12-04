@@ -281,7 +281,6 @@ export async function openSettings(env, runtime) {
         <section class="settings-card">
             <div class="settings-card-head">
                 <strong>${svg('external', 14)} 原生按钮夺舍与自动关闭</strong>
-                <span class="muted">按住 Alt 或 Shift 点击顶栏图标可临时展开酒馆原生栏目</span>
             </div>
             <div class="behavior-check-list">
                 ${field('hijackWorldbook', '夺舍酒馆原生「世界书」按钮（点击直接打开/切换到主世界书标签页）', Boolean(behavior.hijackWorldbook), 'checkbox')}

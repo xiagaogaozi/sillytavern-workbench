@@ -77,6 +77,7 @@ let navLibSortMode = 'default'; // 'default' | 'name'
 let navLibWorldSort = 'category'; // 'category' 分类顺序 | 'default' 默认顺序 | 'name' 字母排序
 let navLibWorldBindFilter = 'all'; // 'all' | 'bound' | 'unbound'
 let navLibSortDir = 'asc'; // 'asc' | 'desc'
+let midStatusFilterOpen = false; // 中栏状态筛选胶囊条展开状态
 let navPaneMode = 'library'; // 'library' 预设库 | 'characters' 角色卡库 | 'chats' 聊天记录管理
 let charCatalog = null; // { items: [], allTags: [], currentAvatar: '' }
 let charCatalogLoading = false;
@@ -1800,49 +1801,6 @@ function renderNavPanel() {
         prefetchDbCatalog(curKind);
     }
 
-    const TOGGLEABLE_DOC_KINDS = new Set([
-        'preset',
-        'worldbook',
-        'plot',
-        'tableTemplate',
-        'promptContinuation',
-        'promptSimulation',
-    ]);
-    let filterSection = '';
-    if (d && !isCharActive && TOGGLEABLE_DOC_KINDS.has(d.kind)) {
-        const filters = [
-            ['all', '全部'],
-            ['enabled', '已启用'],
-            ['disabled', '已关闭'],
-            ['selected', `已选(${d.selected.length})`],
-            ...(d.kind === 'preset'
-                ? [
-                      ['ordered', '顺序链'],
-                      ['injected', '自动注入'],
-                  ]
-                : d.kind === 'worldbook'
-                  ? [
-                        ['constant', '绿灯'],
-                        ['selective', '蓝灯'],
-                        ['vectorized', '向量'],
-                    ]
-                  : []),
-        ];
-        filterSection = `
-            <div class="nav-section">
-                <div class="nav-section-head"><span>状态筛选</span><span>${all.length}</span></div>
-                <div class="filter-chips">
-                    ${filters
-                        .map(
-                            ([k, l]) =>
-                                `<button type="button" class="chip ${v.status === k ? 'active' : ''}" data-nav-filter="${k}">${l}</button>`,
-                        )
-                        .join('')}
-                </div>
-            </div>
-        `;
-    }
-
     let groupSection = '';
     if (d && isPromptKind(d.kind)) {
         groupSection = `
@@ -2030,21 +1988,13 @@ function renderNavPanel() {
         );
     };
 
-    const isFilteredLib = Boolean(navLibSearch.trim() || (curKind === 'worldbook' && navLibWorldBindFilter !== 'all'));
-    const countText = isFilteredLib
-        ? `${initialVis.length}/${rawLibEntries.length}`
-        : String(rawLibEntries.length);
-
     col.innerHTML = `
         ${navModeHeaderHtml('library')}
         <div class="nav-kind-bar">
             <select data-nav-kind-pick title="切换预设库文档类型">
                 ${kindOptionsHtml}
             </select>
-        </div>
-        <div class="panel-subbar char-nav-tools">
-            <span class="muted" style="font-size:calc(11.5px * var(--pww-scale))">${esc(listTitle)} 共 <strong data-lib-count>${countText}</strong> 项</span>
-            <div class="row" style="gap:3px">
+            <div class="row" style="gap:3px;flex:none">
                 ${iconBtn('import', `导入${listTitle}并保存到列表`, 'data-nav-act="import-lib"', 'sm')}
                 ${iconBtn('plus', `新建空白/默认${listTitle}`, 'data-nav-act="new-lib"', 'sm')}
                 ${iconBtn('refresh', '刷新列表', 'data-nav-act="refresh-lib"', 'sm')}
@@ -2070,7 +2020,6 @@ function renderNavPanel() {
                     ${drawLibListHtml()}
                 </div>
             </div>
-            ${filterSection}
             ${groupSection}
         </div>
     `;
@@ -2092,15 +2041,6 @@ function renderNavPanel() {
         };
     }
 
-    for (const b of $$('[data-nav-filter]', col)) {
-        b.onclick = () => {
-            if (!tab) return;
-            tabView(tab).status = b.dataset.navFilter;
-            persistMeta();
-            renderNavPanel();
-            renderSingleListPanel();
-        };
-    }
     for (const b of $$('[data-nav-group]', col)) {
         b.onclick = () => {
             if (!tab) return;
@@ -2349,39 +2289,6 @@ function getWindowLimit(tabId, key, list, focusIds = []) {
 
 function buildWindowedListHtml(tab, d, list, v, focusedHitId) {
     const lookup = buildCardLookup(d);
-    if (d.kind === 'preset' && v.status !== 'ordered' && v.status !== 'injected') {
-        const seq = list.filter((e) => Number(e.raw.injection_position || 0) !== 1);
-        const inj = list.filter((e) => Number(e.raw.injection_position) === 1);
-        return {
-            html: `
-            <section class="chain-lane">
-                <header class="lane-heading">
-                    <span class="lane-icon">${svg('chain', 14)}</span>
-                    <div class="lane-meta"><h3>顺序流程</h3><p>按列表顺序进入上下文</p></div>
-                    <span class="lane-count">${seq.length}</span>
-                    ${iconBtn('plus', '新建顺序提示词', 'data-doc-act="add-seq"', 'sm')}
-                </header>
-                <div class="entry-list">
-                    ${seq.map((e) => cardHtml(d, e, { isActive: tab.activeEntryId === e.id, isSearchFocus: focusedHitId === e.id, query: v.search, lookup })).join('') || '<p class="muted" style="padding:8px">顺序链为空</p>'}
-                </div>
-            </section>
-            <div class="chain-divider"><span>CONTEXT INJECTION</span></div>
-            <section class="chain-lane">
-                <header class="lane-heading is-inject">
-                    <span class="lane-icon">${svg('inject', 14)}</span>
-                    <div class="lane-meta"><h3>自动注入</h3><p>Depth / Order 决定插入位置</p></div>
-                    <span class="lane-count">${inj.length}</span>
-                    ${iconBtn('plus', '新建自动注入提示词', 'data-doc-act="add-inj"', 'sm')}
-                </header>
-                <div class="entry-list">
-                    ${inj.map((e) => cardHtml(d, e, { isActive: tab.activeEntryId === e.id, isSearchFocus: focusedHitId === e.id, query: v.search, lookup })).join('') || '<p class="muted" style="padding:8px">没有自动注入项</p>'}
-                </div>
-            </section>`,
-            hasMore: false,
-            renderedCount: list.length,
-        };
-    }
-
     const winKey = `${v.status}|${v.folder}|${v.group}|${v.searchMode}|${v.sort}|${v.search}|${list.length}`;
     const win = getWindowLimit(tab.id, winKey, list, [tab.activeEntryId, focusedHitId]);
     const slice = list.length > LIST_WINDOW_INIT ? list.slice(0, win.limit) : list;
@@ -2582,23 +2489,49 @@ function renderSingleListPanel() {
           ? '<span class="badge badge-live" title="绿灯：来自酒馆/数据库当前实际配置，尚未保存到工作台预设库"><span class="lamp-dot is-live"></span>当前生效</span>'
           : '<span class="badge">已同步</span>';
 
-    const worldBindBadge =
-        d.kind === 'worldbook' && d.sourceName
+    const TOGGLEABLE_MID_KINDS = new Set([
+        'preset',
+        'worldbook',
+        'plot',
+        'tableTemplate',
+        'promptContinuation',
+        'promptSimulation',
+    ]);
+    const hasStatusFilter = !isChar && TOGGLEABLE_MID_KINDS.has(d.kind);
+    const statusFilterActive = Boolean(midStatusFilterOpen || (v.status && v.status !== 'all'));
+    const statusBarHtml =
+        hasStatusFilter && midStatusFilterOpen
             ? (() => {
-                  const wb = describeWorldbookBinding(runtime.lists, d.sourceName);
-                  const cls =
-                      wb.badgeKind === 'live'
-                          ? 'badge-live'
-                          : wb.badgeKind === 'bound'
-                            ? 'badge-bound'
-                            : 'badge-unbound';
-                  const dot =
-                      wb.badgeKind === 'live'
-                          ? '<span class="lamp-dot is-live"></span>'
-                          : wb.badgeKind === 'bound'
-                            ? '<span class="lamp-dot is-bound"></span>'
-                            : '';
-                  return `<button type="button" class="badge badge-btn ${cls}" data-doc-act="bindings" title="${esc(wb.tooltip + '（点击管理世界书绑定与查看全库引用）')}">${dot}${esc(wb.badgeText)}</button>`;
+                  const allEntriesCount = entries(d).length;
+                  const filters = [
+                      ['all', '全部'],
+                      ['enabled', '已启用'],
+                      ['disabled', '已关闭'],
+                      ['selected', `已选(${d.selected.length})`],
+                      ...(d.kind === 'preset'
+                          ? [
+                                ['ordered', '顺序链'],
+                                ['injected', '自动注入'],
+                            ]
+                          : d.kind === 'worldbook'
+                            ? [
+                                  ['constant', '绿灯'],
+                                  ['selective', '蓝灯'],
+                                  ['vectorized', '向量'],
+                              ]
+                            : []),
+                  ];
+                  return `<div class="mid-status-bar">
+                      <div class="filter-chips">
+                          ${filters
+                              .map(
+                                  ([k, l]) =>
+                                      `<button type="button" class="chip ${v.status === k ? 'active' : ''}" data-mid-filter="${k}">${l}</button>`,
+                              )
+                              .join('')}
+                      </div>
+                      <span class="muted" style="font-size:calc(11px * var(--pww-scale));white-space:nowrap">${list.length}/${allEntriesCount}</span>
+                  </div>`;
               })()
             : '';
 
@@ -2631,13 +2564,10 @@ function renderSingleListPanel() {
                 ${svg(tabIconName(d.kind), 15)}
                 <h2 title="${esc(d.name)}">${esc(d.name)}</h2>
                 ${statusBadge}
-                ${worldBindBadge}
             </div>
             <div class="panel-head-actions">
                 ${activateBtnHtml}
                 ${iconBtn('save', '保存并应用 (Ctrl+S)', 'data-doc-act="save"', 'sm primary')}
-                ${iconBtn('saveAs', '另存为副本', 'data-doc-act="save-as"', 'sm')}
-                ${iconBtn('rename', '重命名', 'data-doc-act="rename"', 'sm')}
                 ${iconBtn('more', '更多文档操作', 'data-doc-act="doc-more"', 'sm')}
             </div>
         </div>
@@ -2657,10 +2587,12 @@ function renderSingleListPanel() {
                     v.searchMode === 'filter' ? 'sm active' : 'sm',
                 )}
             </div>
+            ${hasStatusFilter ? iconBtn('checklist', '状态筛选（展开/收起）', 'data-doc-act="toggle-status-filter"', statusFilterActive ? 'sm active' : 'sm') : ''}
             ${iconBtn('replace', '全局查找替换', 'data-doc-act="replace"', 'sm')}
-            ${iconBtn('plus', isChar ? '新增备选开场白' : '新增条目', 'data-doc-act="add-entry"', 'sm')}
             ${isChar ? '' : iconBtn('checkAll', '全选/取消当前列表', 'data-doc-act="select-all"', 'sm')}
+            ${iconBtn('plus', isChar ? '新增备选开场白' : '新增条目', 'data-doc-act="add-entry"', 'sm')}
         </div>
+        ${statusBarHtml}
         ${bulkBar}
         <div class="panel-scroll" data-list-scroll>
             ${isChar ? buildCharacterHeroHtml(d) : ''}
@@ -2757,7 +2689,22 @@ function wireSingleListEvents(col, tab, d, list, hits) {
         rename: () => actions.renameDocument(d, tab),
         'save-as': () => actions.saveDraft(d, true),
         'doc-more': (btn) => {
-            const menuItems = [
+            const menuItems = [];
+            if (d.kind === 'preset') {
+                menuItems.push({
+                    icon: 'sliders',
+                    label: '预设采样与全局参数',
+                    action: () => actions.openPresetParamsDialog(d),
+                });
+            }
+            if (d.kind === 'worldbook') {
+                menuItems.push({ icon: 'link', label: '世界书绑定管理', action: () => actions.openBindingsDialog(d) });
+            }
+            if (menuItems.length) menuItems.push('-');
+            menuItems.push(
+                { icon: 'saveAs', label: '另存为副本', action: () => actions.saveDraft(d, true) },
+                { icon: 'rename', label: '重命名', action: () => actions.renameDocument(d, tab) },
+                '-',
                 {
                     icon: 'import',
                     label: isChar ? '导入新角色卡 (PNG / JSON / YAML)' : '导入并保存到列表',
@@ -2769,10 +2716,7 @@ function wireSingleListEvents(col, tab, d, list, hits) {
                     action: () => actions.exportDraft(d),
                 },
                 { icon: 'stats', label: 'Token 与字数统计', action: () => actions.tokenStatsDialog(d) },
-            ];
-            if (d.kind === 'worldbook') {
-                menuItems.push({ icon: 'link', label: '世界书绑定管理', action: () => actions.openBindingsDialog(d) });
-            }
+            );
             if (isChar) {
                 menuItems.push(
                     {
@@ -2802,16 +2746,25 @@ function wireSingleListEvents(col, tab, d, list, hits) {
         },
         replace: () => actions.globalFindReplace(d),
         bindings: () => actions.openBindingsDialog(d),
+        'toggle-status-filter': () => {
+            midStatusFilterOpen = !midStatusFilterOpen;
+            renderSingleListPanel();
+        },
         'select-all': () => {
             const ids = list.map((e) => e.id);
             const allChecked = ids.length && ids.every((id) => d.selected.includes(id));
             d.selected = allChecked ? d.selected.filter((id) => !ids.includes(id)) : [...new Set([...d.selected, ...ids])];
             renderSingleListPanel();
         },
-        'add-entry': () => addNewEntryToDraft(d, tab, 0),
-        'add-seq': () => addNewEntryToDraft(d, tab, 0),
-        'add-inj': () => addNewEntryToDraft(d, tab, 1),
+        'add-entry': () => addNewEntryToDraft(d, tab, 0, { atViewportCenter: true }),
     };
+    for (const b of $$('[data-mid-filter]', col)) {
+        b.onclick = () => {
+            v.status = b.dataset.midFilter;
+            persistMeta();
+            renderSingleListPanel();
+        };
+    }
     for (const b of $$('[data-doc-act]', col)) {
         b.onclick = run(() => docActions[b.dataset.docAct]?.(b));
     }
@@ -2936,6 +2889,11 @@ function wireCardDelegation(col, tab, d, compareSide = null) {
                     );
                 }
                 charMenu.push(
+                    {
+                        icon: 'plus',
+                        label: '在此条目下新增备选开场白',
+                        action: () => addNewEntryToDraft(d, tab, 0, { afterId: entry?.isAltGreeting ? id : null }),
+                    },
                     { icon: 'copy', label: '复制为备选开场白', action: () => runEntryAction(tab, d, 'copy', id) },
                     {
                         icon: 'arrowRight',
@@ -2957,6 +2915,11 @@ function wireCardDelegation(col, tab, d, compareSide = null) {
                 return;
             }
             showPopMenu(moreBtn, [
+                {
+                    icon: 'plus',
+                    label: '在此条目下新增',
+                    action: () => addNewEntryToDraft(d, tab, 0, { afterId: id }),
+                },
                 { icon: 'up', label: '上移一条', action: () => runEntryAction(tab, d, 'up', id) },
                 { icon: 'down', label: '下移一条', action: () => runEntryAction(tab, d, 'down', id) },
                 { icon: 'copy', label: '复制一条副本', action: () => runEntryAction(tab, d, 'copy', id) },
@@ -3058,24 +3021,89 @@ function wireCardDelegation(col, tab, d, compareSide = null) {
     );
 }
 
-async function addNewEntryToDraft(d, tab, injectionPosition = 0) {
+function findViewportCenterEntryId() {
+    const scrollBox = $('#pww-col-b [data-list-scroll]');
+    if (!scrollBox) return null;
+    const cards = $$('.prompt-card[data-entry-id]', scrollBox);
+    if (!cards.length) return null;
+    const boxRect = scrollBox.getBoundingClientRect();
+    const midY = boxRect.top + boxRect.height / 2;
+    let bestId = null;
+    let bestDist = Infinity;
+    for (const card of cards) {
+        const r = card.getBoundingClientRect();
+        if (r.bottom < boxRect.top || r.top > boxRect.bottom) continue;
+        const dist = Math.abs((r.top + r.bottom) / 2 - midY);
+        if (dist < bestDist) {
+            bestDist = dist;
+            bestId = card.dataset.entryId || null;
+        }
+    }
+    return bestId || cards[0]?.dataset?.entryId || null;
+}
+
+async function addNewEntryToDraft(
+    d,
+    tab,
+    injectionPosition = 0,
+    { afterId = null, atViewportCenter = false } = {},
+) {
+    const all = entries(d);
+    let beforeId = null;
+    let targetGroup = null;
+    let injPos = injectionPosition;
+
+    if (afterId) {
+        const idx = all.findIndex((e) => e.id === afterId);
+        if (idx >= 0) {
+            const cur = all[idx];
+            const next = all[idx + 1] || null;
+            if (isPromptKind(d.kind)) {
+                targetGroup = cur.group;
+                beforeId = next && next.group === targetGroup ? next.id : null;
+            } else if (isCharacterKind(d.kind)) {
+                beforeId = next && next.isAltGreeting ? next.id : null;
+            } else {
+                beforeId = next ? next.id : null;
+                if (d.kind === 'preset') injPos = Number(cur.raw?.injection_position || 0);
+            }
+        }
+    } else if (atViewportCenter) {
+        const centerId = findViewportCenterEntryId();
+        if (centerId) {
+            const centerEntry = all.find((e) => e.id === centerId);
+            if (isPromptKind(d.kind)) {
+                targetGroup = tabView(tab).group || centerEntry?.group || null;
+                beforeId = centerEntry && (!targetGroup || centerEntry.group === targetGroup) ? centerId : null;
+            } else if (isCharacterKind(d.kind)) {
+                beforeId = centerEntry?.isAltGreeting ? centerId : null;
+            } else {
+                beforeId = centerId;
+            }
+        }
+    }
+
     let newId;
     if (isPromptKind(d.kind)) {
         const groupKeys = Object.keys(d.raw.groups);
-        const group = tabView(tab).group || groupKeys[0];
+        const group = targetGroup || tabView(tab).group || groupKeys[0];
         commit(d, '新增消息段', () => {
-            newId = prompts.insert(d, undefined, null, group);
+            newId = prompts.insert(d, undefined, beforeId, group);
         });
     } else {
         const item = makeEntry(d.kind);
-        if (d.kind === 'preset') item.injection_position = injectionPosition;
+        if (d.kind === 'preset') item.injection_position = injPos;
         commit(d, '新增条目', () => {
-            newId = addEntry(d, item, null, true);
+            newId = addEntry(d, item, beforeId, true);
         });
     }
     tab.activeEntryId = newId;
     persistDraft(tab.id);
     renderAll();
+    requestAnimationFrame(() => {
+        const el = $(`#pww-col-b .prompt-card[data-entry-id="${CSS.escape(newId)}"]`);
+        el?.scrollIntoView({ block: 'nearest' });
+    });
 }
 
 function runEntryAction(tab, d, act, id) {
