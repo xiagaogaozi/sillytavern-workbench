@@ -328,33 +328,7 @@ export async function openSettings(env, runtime) {
         </section>`,
         {
             wide: true,
-            submit: '保存设置',
-            onSubmit: async (v) => {
-                env.config.theme = {
-                    mode: v.themeMode,
-                    fontScale: Math.min(2, Math.max(0.7, Number(v.fontScale) || 1)),
-                    rowHeight: Math.max(40, Number(v.rowHeight) || 52),
-                    fullscreen: Boolean(v.fullscreen),
-                };
-                env.config.ai = {
-                    maxTokens: Math.max(256, Number(v.maxTokens) || 6000),
-                    warningTokens: Math.max(1000, Number(v.warningTokens) || 30000),
-                    temperature: Number(v.temperature ?? 0.4),
-                    stream: Boolean(v.stream),
-                };
-                env.config.behavior = {
-                    hijackWorldbook: Boolean(v.hijackWorldbook),
-                    hijackCharWorldButton:
-                        v.hijackCharWorldButton !== undefined
-                            ? Boolean(v.hijackCharWorldButton)
-                            : Boolean(subWbChk?.checked),
-                    hijackPreset: Boolean(v.hijackPreset),
-                    closeOnActivate: Boolean(v.closeOnActivate),
-                    closeOnSave: Boolean(v.closeOnSave),
-                };
-                await env.saveConfig();
-                notify('工作台设置已保存');
-            },
+            submit: null,
             onMount: (dialog, close) => {
                 const mainWbChk = $('[name="hijackWorldbook"]', dialog);
                 const subWbWrap = $('[data-sub-world-btn]', dialog);
@@ -365,7 +339,60 @@ export async function openSettings(env, runtime) {
                     subWbWrap?.classList.toggle('is-disabled', !enabled);
                 };
                 syncSubWbState();
+
+                let saveTimer = null;
+                let dirtySave = false;
+                const collectAndSave = async () => {
+                    clearTimeout(saveTimer);
+                    saveTimer = null;
+                    dirtySave = false;
+                    const readVal = (name) => $(`[name="${name}"]`, dialog);
+                    const numOr = (name, fallback) => {
+                        const raw = readVal(name)?.value;
+                        if (raw === '' || raw === undefined || raw === null) return fallback;
+                        const n = Number(raw);
+                        return Number.isFinite(n) ? n : fallback;
+                    };
+                    env.config.theme = {
+                        mode: readVal('themeMode')?.value || 'inherit',
+                        fontScale: Math.min(2, Math.max(0.7, numOr('fontScale', 1))),
+                        rowHeight: Math.max(40, numOr('rowHeight', 52)),
+                        fullscreen: Boolean(readVal('fullscreen')?.checked),
+                    };
+                    env.config.ai = {
+                        maxTokens: Math.max(256, numOr('maxTokens', 6000)),
+                        warningTokens: Math.max(1000, numOr('warningTokens', 30000)),
+                        temperature: numOr('temperature', 0.4),
+                        stream: Boolean(readVal('stream')?.checked),
+                    };
+                    env.config.behavior = {
+                        hijackWorldbook: Boolean(mainWbChk?.checked),
+                        hijackCharWorldButton: Boolean(subWbChk?.checked),
+                        hijackPreset: Boolean(readVal('hijackPreset')?.checked),
+                        closeOnActivate: Boolean(readVal('closeOnActivate')?.checked),
+                        closeOnSave: Boolean(readVal('closeOnSave')?.checked),
+                    };
+                    await env.saveConfig();
+                };
+                const scheduleSave = () => {
+                    dirtySave = true;
+                    clearTimeout(saveTimer);
+                    saveTimer = setTimeout(() => void collectAndSave().catch((e) => notify(e.message, true)), 220);
+                };
+
                 mainWbChk?.addEventListener('change', syncSubWbState);
+                for (const el of $$('input, select', dialog)) {
+                    if (!el.name) continue;
+                    if (el.type === 'number' || el.type === 'text') {
+                        el.addEventListener('input', scheduleSave);
+                    }
+                    el.addEventListener('change', () => {
+                        void collectAndSave().catch((e) => notify(e.message, true));
+                    });
+                }
+                dialog.addEventListener('close', () => {
+                    if (dirtySave || saveTimer) void collectAndSave().catch(() => {});
+                });
 
                 const renderChannels = () => {
                     $('[data-channels]', dialog).innerHTML =
