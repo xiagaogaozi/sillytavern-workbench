@@ -499,7 +499,9 @@ button.badge-btn:hover { filter: brightness(1.08); border-color: var(--accent-bo
     opacity: 0.82;
 }
 .wb-bind-filter {
-    padding: 6px 10px 0;
+    padding: 6px 10px;
+    border-bottom: 1px solid var(--line);
+    background: var(--panel-alt);
     flex: none;
 }
 .wb-bind-filter .chip {

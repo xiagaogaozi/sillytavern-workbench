@@ -76,8 +76,10 @@ let navLibSearch = '';
 let navLibSortMode = 'default'; // 'default' | 'name'
 let navLibWorldSort = 'category'; // 'category' 分类顺序 | 'default' 默认顺序 | 'name' 字母排序
 let navLibWorldBindFilter = 'all'; // 'all' | 'bound' | 'unbound'
+let navWbBindFilterOpen = false; // 左栏世界书绑定筛选展开状态
 let navLibSortDir = 'asc'; // 'asc' | 'desc'
 let midStatusFilterOpen = false; // 中栏状态筛选胶囊条展开状态
+let midSelectMode = false; // 中栏批量选择模式
 let navPaneMode = 'library'; // 'library' 预设库 | 'characters' 角色卡库 | 'chats' 聊天记录管理
 let charCatalog = null; // { items: [], allTags: [], currentAvatar: '' }
 let charCatalogLoading = false;
@@ -1909,14 +1911,15 @@ function renderNavPanel() {
     const selectBulkBar = navSelectMode
         ? `<div class="nav-select-bar">
                <button type="button" class="mini-btn" data-nav-act="sel-all">${initialAllSel ? '取消全选' : '全选'}</button>
-               <button type="button" class="mini-btn danger" data-nav-act="del-selected" ${navSelectedNames.size ? '' : 'disabled'}>${svg('trash', 12)} 删除 (${navSelectedNames.size})</button>
+               ${iconBtn('trash', `删除所选 (${navSelectedNames.size})`, `data-nav-act="del-selected" ${navSelectedNames.size ? '' : 'disabled'}`, 'sm danger')}
            </div>`
         : '';
 
     const wbBoundCount = curKind === 'worldbook' ? rawLibEntries.filter((x) => x.isBound).length : 0;
     const wbUnboundCount = curKind === 'worldbook' ? rawLibEntries.length - wbBoundCount : 0;
+    const wbBindFilterActive = curKind === 'worldbook' && (navWbBindFilterOpen || navLibWorldBindFilter !== 'all');
     const worldBindFilterBar =
-        curKind === 'worldbook'
+        curKind === 'worldbook' && navWbBindFilterOpen
             ? `<div class="filter-chips wb-bind-filter">
                    <button type="button" class="chip ${navLibWorldBindFilter === 'all' ? 'active' : ''}" data-wb-bind-filter="all">全部 (${rawLibEntries.length})</button>
                    <button type="button" class="chip ${navLibWorldBindFilter === 'bound' ? 'active' : ''}" data-wb-bind-filter="bound" title="全局、当前会话、任一角色卡或用户人设已绑定的世界书">已绑定 (${wbBoundCount})</button>
@@ -1992,11 +1995,7 @@ function renderNavPanel() {
             <select data-nav-kind-pick title="切换预设库文档类型">
                 ${kindOptionsHtml}
             </select>
-            <div class="row" style="gap:3px;flex:none">
-                ${iconBtn('import', `导入${listTitle}并保存到列表`, 'data-nav-act="import-lib"', 'sm')}
-                ${iconBtn('plus', `新建空白/默认${listTitle}`, 'data-nav-act="new-lib"', 'sm')}
-                ${iconBtn('refresh', '刷新列表', 'data-nav-act="refresh-lib"', 'sm')}
-            </div>
+            ${iconBtn('plus', `新建空白/默认${listTitle}`, 'data-nav-act="new-lib"', 'sm')}
         </div>
         <div class="char-sort-bar">
             <select data-nav-lib-sort title="排序方式">
@@ -2004,13 +2003,14 @@ function renderNavPanel() {
                 <option value="default" ${curSortMode === 'default' ? 'selected' : ''}>默认顺序</option>
                 <option value="name" ${curSortMode === 'name' ? 'selected' : ''}>字母排序</option>
             </select>
-            <button type="button" class="mini-btn" data-nav-lib-dir title="切换升序 / 降序">${navLibSortDir === 'asc' ? '升序 ↑' : '降序 ↓'}</button>
+            ${iconBtn(navLibSortDir === 'asc' ? 'up' : 'down', navLibSortDir === 'asc' ? '当前：升序（点击切为降序）' : '当前：降序（点击切为升序）', 'data-nav-lib-dir', 'sm')}
+            ${curKind === 'worldbook' ? iconBtn('checklist', '绑定状态筛选（全部 / 已绑定 / 未绑定）', 'data-nav-act="toggle-wb-bind-filter"', wbBindFilterActive ? 'sm active' : 'sm') : ''}
         </div>
-        ${worldBindFilterBar}
         <div class="char-search-wrap nav-search-row">
             <input type="search" data-nav-lib-search placeholder="搜索${esc(listTitle)}…" value="${esc(navLibSearch)}">
             <button type="button" class="nav-sel-toggle ${navSelectMode ? 'active' : ''}" data-nav-act="toggle-select" title="${navSelectMode ? '退出多选模式' : '批量选择并删除'}">${navSelectMode ? '取消' : '选择'}</button>
         </div>
+        ${worldBindFilterBar}
         ${selectBulkBar}
         <div class="panel-scroll">
             <div class="nav-section">
@@ -2091,6 +2091,8 @@ function renderNavPanel() {
             for (const x of $$('[data-wb-bind-filter]', col)) {
                 x.classList.toggle('active', x === b);
             }
+            const toggleBtn = $('[data-nav-act="toggle-wb-bind-filter"]', col);
+            if (toggleBtn) toggleBtn.classList.toggle('active', navWbBindFilterOpen || navLibWorldBindFilter !== 'all');
             redrawLibList();
         };
     }
@@ -2106,7 +2108,9 @@ function renderNavPanel() {
     if (libDirBtn) {
         libDirBtn.onclick = () => {
             navLibSortDir = navLibSortDir === 'asc' ? 'desc' : 'asc';
-            libDirBtn.textContent = navLibSortDir === 'asc' ? '升序 ↑' : '降序 ↓';
+            libDirBtn.innerHTML = svg(navLibSortDir === 'asc' ? 'up' : 'down', 15);
+            libDirBtn.title = navLibSortDir === 'asc' ? '当前：升序（点击切为降序）' : '当前：降序（点击切为升序）';
+            libDirBtn.setAttribute('aria-label', libDirBtn.title);
             redrawLibList();
         };
     }
@@ -2129,8 +2133,12 @@ function renderNavPanel() {
     for (const b of $$('[data-nav-act]', col)) {
         b.onclick = run(async () => {
             const act = b.dataset.navAct;
-            if (act === 'import-lib') return actions.importDocumentTab(curKind);
             if (act === 'new-lib') return actions.createNewDocumentTab(curKind);
+            if (act === 'toggle-wb-bind-filter') {
+                navWbBindFilterOpen = !navWbBindFilterOpen;
+                renderNavPanel();
+                return;
+            }
             if (act === 'toggle-select') {
                 navSelectMode = !navSelectMode;
                 if (!navSelectMode) navSelectedNames.clear();
@@ -2466,10 +2474,13 @@ function renderSingleListPanel() {
 
     const built = buildWindowedListHtml(tab, d, list, v, focusedHitId);
 
-    const bulkBar = !isChar && d.selected.length
+    const showBulkBar = !isChar && (midSelectMode || d.selected.length > 0);
+    const listAllSelected = Boolean(list.length && list.every((e) => d.selected.includes(e.id)));
+    const bulkBar = showBulkBar
         ? `<div class="bulk-bar">
               <span>已选 <strong>${d.selected.length}</strong> 条</span>
               <div class="bulk-bar-actions">
+                  ${iconBtn('checkAll', listAllSelected ? '取消全选' : '全选当前列表', 'data-bulk="toggle-all"', listAllSelected ? 'sm active' : 'sm')}
                   ${iconBtn('apply', '批量启用', 'data-bulk="on"', 'sm')}
                   ${iconBtn('power', '批量禁用', 'data-bulk="off"', 'sm')}
                   ${iconBtn('copy', '批量复制副本', 'data-bulk="dup"', 'sm')}
@@ -2587,7 +2598,7 @@ function renderSingleListPanel() {
             </div>
             ${hasStatusFilter ? iconBtn('checklist', '状态筛选（展开/收起）', 'data-doc-act="toggle-status-filter"', statusFilterActive ? 'sm active' : 'sm') : ''}
             ${iconBtn('replace', '全局查找替换', 'data-doc-act="replace"', 'sm')}
-            ${isChar ? '' : iconBtn('checkAll', '全选/取消当前列表', 'data-doc-act="select-all"', 'sm')}
+            ${isChar ? '' : iconBtn('multiSelect', showBulkBar ? '取消选择' : '选择条目', 'data-doc-act="toggle-select"', showBulkBar ? 'sm active' : 'sm')}
             ${iconBtn('plus', isChar ? '新增备选开场白' : '新增条目', 'data-doc-act="add-entry"', 'sm')}
         </div>
         ${statusBarHtml}
@@ -2748,10 +2759,13 @@ function wireSingleListEvents(col, tab, d, list, hits) {
             midStatusFilterOpen = !midStatusFilterOpen;
             renderSingleListPanel();
         },
-        'select-all': () => {
-            const ids = list.map((e) => e.id);
-            const allChecked = ids.length && ids.every((id) => d.selected.includes(id));
-            d.selected = allChecked ? d.selected.filter((id) => !ids.includes(id)) : [...new Set([...d.selected, ...ids])];
+        'toggle-select': () => {
+            if (midSelectMode || d.selected.length > 0) {
+                midSelectMode = false;
+                d.selected = [];
+            } else {
+                midSelectMode = true;
+            }
             renderSingleListPanel();
         },
         'add-entry': () => addNewEntryToDraft(d, tab, 0, { atViewportCenter: true }),
@@ -2771,7 +2785,17 @@ function wireSingleListEvents(col, tab, d, list, hits) {
     for (const b of $$('[data-bulk]', col)) {
         b.onclick = run(() => {
             const act = b.dataset.bulk;
+            if (act === 'toggle-all') {
+                const ids = list.map((e) => e.id);
+                const allChecked = ids.length && ids.every((id) => d.selected.includes(id));
+                d.selected = allChecked
+                    ? d.selected.filter((id) => !ids.includes(id))
+                    : [...new Set([...d.selected, ...ids])];
+                renderSingleListPanel();
+                return;
+            }
             if (act === 'clear') {
+                midSelectMode = false;
                 d.selected = [];
                 renderSingleListPanel();
                 return;
@@ -2789,6 +2813,7 @@ function wireSingleListEvents(col, tab, d, list, hits) {
                 commit(d, '批量复制副本', () => transfer(d, d, d.selected));
             } else if (act === 'del') {
                 commit(d, '批量删除', () => removeEntries(d, d.selected));
+                midSelectMode = false;
                 d.selected = [];
             }
             persistDraft(tab.id);
