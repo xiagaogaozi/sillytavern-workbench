@@ -128,10 +128,14 @@ function parseUserscriptContent(content) {
 
 function isShujukuScriptNode(node) {
     if (!node || node.type !== 'script') return false;
-    const content = String(node.content || '');
+    const content = String(node.content || '').trim();
     const name = String(node.name || '').trim();
-    if (/shujuku|AutoCardUpdaterAPI|__ACU_STAR_DB/i.test(content)) return true;
-    if (/^(?:数据库|龙血玄黄[·・\s]*数据库|shujuku)$/i.test(name)) return true;
+    // 精确匹配数据库本体名称（排除可视化前端、桌宠、注入器、快捷栏等周边脚本）
+    if (/^(?:数据库|龙血玄黄[·・\s]*数据库|神[·・\s]*数据库|shujuku)$/i.test(name)) return true;
+    // 或脚本本体为单行/首行 ESM import 引入 shujuku 入口
+    if (/^\s*import\s+['"][^'"]*shujuku[^'"]*index\.js[^'"]*['"]/im.test(content) && content.length < 600) {
+        return true;
+    }
     return false;
 }
 
