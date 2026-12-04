@@ -1232,7 +1232,8 @@ pre.diff {
     padding: 6px 10px 0; flex: none;
 }
 .char-sort-bar select {
-    flex: 1; min-width: 0; padding: 3px 6px; font-size: calc(11.5px * var(--pww-scale));
+    flex: 1; min-width: 0; padding: 4px 8px; font-size: calc(12px * var(--pww-scale));
+    line-height: 1.45;
     border: 1px solid var(--line); border-radius: var(--radius-sm);
     background: var(--input-bg);
 }

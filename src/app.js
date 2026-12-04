@@ -1995,7 +1995,6 @@ function renderNavPanel() {
             <select data-nav-kind-pick title="切换预设库文档类型">
                 ${kindOptionsHtml}
             </select>
-            ${iconBtn('plus', `新建空白/默认${listTitle}`, 'data-nav-act="new-lib"', 'sm')}
         </div>
         <div class="char-sort-bar">
             <select data-nav-lib-sort title="排序方式">
@@ -2005,6 +2004,7 @@ function renderNavPanel() {
             </select>
             ${iconBtn(navLibSortDir === 'asc' ? 'up' : 'down', navLibSortDir === 'asc' ? '当前：升序（点击切为降序）' : '当前：降序（点击切为升序）', 'data-nav-lib-dir', 'sm')}
             ${curKind === 'worldbook' ? iconBtn('checklist', '绑定状态筛选（全部 / 已绑定 / 未绑定）', 'data-nav-act="toggle-wb-bind-filter"', wbBindFilterActive ? 'sm active' : 'sm') : ''}
+            ${iconBtn('plus', `新建空白/默认${listTitle}`, 'data-nav-act="new-lib"', 'sm')}
         </div>
         <div class="char-search-wrap nav-search-row">
             <input type="search" data-nav-lib-search placeholder="搜索${esc(listTitle)}…" value="${esc(navLibSearch)}">
