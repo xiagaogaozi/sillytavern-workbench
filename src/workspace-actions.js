@@ -231,11 +231,7 @@ export function createActions(ctxApi) {
                                             .map(
                                                 (it) =>
                                                     `<button type="button" class="picker-item ${it.value === selectedVal ? 'active' : ''}" data-pick-val="${esc(it.value)}" title="${esc(it.tooltip || it.label)}">` +
-                                                    (it.isLive
-                                                        ? '<span class="lamp-dot is-live" title="当前生效"></span>'
-                                                        : it.isBound
-                                                          ? '<span class="lamp-dot is-bound" title="已绑定"></span>'
-                                                          : '') +
+                                                    (it.isLive ? '<span class="lamp-dot is-live" title="当前生效"></span>' : '') +
                                                     `<span class="picker-item-label">${esc(it.label)}</span>` +
                                                     (it.tag
                                                         ? `<span class="badge ${it.tagKind === 'unbound' ? 'badge-unbound' : it.tagKind === 'bound' ? 'badge-bound' : ''}">${esc(it.tag)}</span>`

@@ -1933,9 +1933,7 @@ function renderNavPanel() {
         const tagBadge = tagText ? `<span class="nav-badge${badgeCls}">${esc(tagText)}</span>` : '';
         const dotHtml = isActiveLive
             ? `<span class="lamp-dot is-live" title="${esc(tooltip || tagText || '当前实际生效')}"></span>`
-            : isBound
-              ? `<span class="lamp-dot is-bound" title="${esc(tooltip || tagText || '已绑定')}"></span>`
-              : '';
+            : '';
         const itemTitle = tooltip ? `${name}（${tooltip}）` : name + (isActiveLive ? `（${tagText || '当前实际生效'}）` : '');
         if (navSelectMode) {
             return `
