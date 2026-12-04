@@ -289,6 +289,93 @@ async function saveDocument({ kind, name, raw, base, create = false }) {
         await world.showWorldEditor(name);
     return { name, raw: verify };
 }
+function buildWorldBindingsIndex(c, world) {
+    const bindings = {};
+    const ensure = (book) => {
+        if (!bindings[book]) bindings[book] = { characters: [], personas: [] };
+        return bindings[book];
+    };
+    const chars = Array.isArray(c?.characters) ? c.characters : [];
+    const currentChar = chars[c?.characterId];
+    const currentAvatar = currentChar?.avatar || '';
+    const charByStem = new Map();
+    const charEntryMap = new Map(); // `${book}::${avatar}` -> ref
+
+    const upsertCharRef = (book, meta, kind) => {
+        const cleanBook = String(book || '').trim();
+        if (!cleanBook || !meta?.avatar) return;
+        const mapKey = `${cleanBook}::${meta.avatar}`;
+        let ref = charEntryMap.get(mapKey);
+        if (!ref) {
+            ref = {
+                avatar: meta.avatar,
+                name: meta.name,
+                primary: false,
+                auxiliary: false,
+                isCurrent: Boolean(meta.isCurrent),
+            };
+            charEntryMap.set(mapKey, ref);
+            ensure(cleanBook).characters.push(ref);
+        }
+        if (kind === 'primary') ref.primary = true;
+        if (kind === 'auxiliary') ref.auxiliary = true;
+    };
+
+    for (const ch of chars) {
+        if (!ch || !ch.avatar) continue;
+        const avatar = String(ch.avatar);
+        const stem = avatar.replace(/\.[^.]+$/, '');
+        const meta = {
+            avatar,
+            name: String(ch.name || ch.data?.name || stem),
+            isCurrent: avatar === currentAvatar,
+        };
+        charByStem.set(stem, meta);
+        const primary = String(ch.data?.extensions?.world || '').trim();
+        if (primary) upsertCharRef(primary, meta, 'primary');
+    }
+
+    const charLore = Array.isArray(world?.world_info?.charLore) ? world.world_info.charLore : [];
+    for (const entry of charLore) {
+        if (!entry || !entry.name || !Array.isArray(entry.extraBooks)) continue;
+        const stem = String(entry.name);
+        const meta =
+            charByStem.get(stem) ||
+            (!chars.length ? { avatar: stem + '.png', name: stem, isCurrent: false } : null);
+        if (!meta) continue;
+        for (const extra of entry.extraBooks) {
+            upsertCharRef(extra, meta, 'auxiliary');
+        }
+    }
+
+    const pu = c?.powerUserSettings || {};
+    const personasMap = pu.personas && typeof pu.personas === 'object' ? pu.personas : {};
+    const hasPersonaCatalog = Object.keys(personasMap).length > 0;
+    const descMap = pu.persona_descriptions && typeof pu.persona_descriptions === 'object' ? pu.persona_descriptions : {};
+    const activePersonaBook = String(pu.persona_description_lorebook || '').trim();
+    const activeUserName = String(c?.name1 || '').trim();
+
+    for (const [pKey, desc] of Object.entries(descMap)) {
+        if (!desc || typeof desc !== 'object') continue;
+        if (hasPersonaCatalog && !(pKey in personasMap)) continue;
+        const book = String(desc.lorebook || '').trim();
+        if (!book) continue;
+        const pName = String(personasMap[pKey] || pKey.replace(/\.[^.]+$/, ''));
+        const isCurrent = Boolean(book === activePersonaBook && (!activeUserName || pName === activeUserName));
+        ensure(book).personas.push({ id: pKey, name: pName, isCurrent });
+    }
+    if (activePersonaBook) {
+        const list = ensure(activePersonaBook).personas;
+        if (!list.some((p) => p.isCurrent)) {
+            const matched = list.find((p) => p.name === activeUserName) || list[0];
+            if (matched) matched.isCurrent = true;
+            else list.push({ id: '__current__', name: activeUserName || '当前人设', isCurrent: true });
+        }
+    }
+
+    return { worldBindings: bindings, personaWorld: activePersonaBook };
+}
+
 async function listDocuments({ refreshWorlds = false } = {}) {
     const { manager, world } = await modules();
     const { preset_names: names } = manager.getPresetList();
@@ -299,6 +386,7 @@ async function listDocuments({ refreshWorlds = false } = {}) {
         refreshWorlds || !Array.isArray(world.world_names) || !world.world_names.length
             ? await refreshWorldNames(world)
             : [...world.world_names];
+    const { worldBindings, personaWorld } = buildWorldBindingsIndex(c, world);
     return {
         presets: Array.isArray(names) ? [...names] : Object.keys(names || {}),
         worldbooks,
@@ -309,6 +397,8 @@ async function listDocuments({ refreshWorlds = false } = {}) {
             : [],
         global: Array.isArray(world.selected_world_info) ? [...world.selected_world_info] : [],
         chatWorld: c.chatMetadata?.world_info || '',
+        personaWorld,
+        worldBindings,
         characterName: character?.name || '',
     };
 }

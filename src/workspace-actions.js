@@ -79,6 +79,90 @@ const FEATURE_LABELS = [
 export const dbCall = (method, args = {}) => rpc('database.call', { method, args });
 export const charCall = (method, args = {}) => rpc('character.call', { method, args });
 
+function shortRefLabel(text, max = 6) {
+    const s = String(text || '').trim();
+    return s.length > max ? s.slice(0, max - 1) + '…' : s;
+}
+
+export function describeWorldbookBinding(lists, name) {
+    const globalSet = new Set(lists?.global || []);
+    const mainWorld = lists?.mainWorld || '';
+    const auxSet = new Set(lists?.auxiliary || []);
+    const chatWorld = lists?.chatWorld || '';
+    const personaWorld = lists?.personaWorld || '';
+
+    const isGlobal = globalSet.has(name);
+    const isMain = Boolean(mainWorld && mainWorld === name);
+    const isAux = auxSet.has(name);
+    const isChat = Boolean(chatWorld && chatWorld === name);
+    const isActivePersona = Boolean(personaWorld && personaWorld === name);
+
+    const activeTags = [];
+    if (isGlobal) activeTags.push('全局');
+    if (isMain) activeTags.push('角色主');
+    if (isAux) activeTags.push('角色附');
+    if (isActivePersona) activeTags.push('人设');
+    if (isChat) activeTags.push('聊天');
+
+    const ref = lists?.worldBindings?.[name] || null;
+    const characters = Array.isArray(ref?.characters) ? ref.characters : [];
+    const personas = Array.isArray(ref?.personas) ? ref.personas : [];
+    const isActive = activeTags.length > 0;
+    const isBound = isActive || characters.length > 0 || personas.length > 0;
+    const group = isGlobal ? 'global' : isActive ? 'local' : isBound ? 'bound' : 'unbound';
+
+    let badgeKind = 'unbound';
+    let badgeText = '未绑定';
+    if (isActive) {
+        badgeKind = 'live';
+        badgeText = activeTags.join('·');
+    } else if (isBound) {
+        badgeKind = 'bound';
+        if (characters.length === 1 && personas.length === 0) {
+            badgeText = '绑·' + shortRefLabel(characters[0].name);
+        } else if (characters.length > 1 && personas.length === 0) {
+            badgeText = `已绑·${characters.length}角色`;
+        } else if (characters.length === 0 && personas.length === 1) {
+            badgeText = '人设·' + shortRefLabel(personas[0].name);
+        } else {
+            badgeText = `已绑·${characters.length + personas.length}处`;
+        }
+    }
+
+    const tipParts = [];
+    if (isGlobal) tipParts.push('全局世界书');
+    if (isChat) tipParts.push('当前聊天世界书');
+    if (characters.length) {
+        const charNames = characters
+            .slice(0, 8)
+            .map((c) => `${c.name}(${c.primary && c.auxiliary ? '主+附' : c.primary ? '主' : '附'})`)
+            .join('、');
+        tipParts.push(
+            `绑定角色(${characters.length})：${charNames}${characters.length > 8 ? ' 等…' : ''}`,
+        );
+    }
+    if (personas.length) {
+        const pNames = personas
+            .slice(0, 6)
+            .map((p) => p.name)
+            .join('、');
+        tipParts.push(`绑定人设(${personas.length})：${pNames}${personas.length > 6 ? ' 等…' : ''}`);
+    }
+    const tooltip = tipParts.length ? tipParts.join(' ｜ ') : '未绑定任何全局、角色卡、人设或当前聊天';
+
+    return {
+        isActive,
+        isBound,
+        group,
+        tags: activeTags,
+        badgeKind,
+        badgeText,
+        tooltip,
+        characters,
+        personas,
+    };
+}
+
 export function createActions(ctxApi) {
     async function openNewTabDialog(defaultKind = 'preset') {
         const lists = ctxApi.runtime().lists || { presets: [], worldbooks: [] };
@@ -148,10 +232,16 @@ export function createActions(ctxApi) {
                                         items
                                             .map(
                                                 (it) =>
-                                                    `<button type="button" class="picker-item ${it.value === selectedVal ? 'active' : ''}" data-pick-val="${esc(it.value)}" title="${esc(it.label)}">` +
-                                                    (it.isLive ? '<span class="lamp-dot is-live" title="当前生效"></span>' : '') +
+                                                    `<button type="button" class="picker-item ${it.value === selectedVal ? 'active' : ''}" data-pick-val="${esc(it.value)}" title="${esc(it.tooltip || it.label)}">` +
+                                                    (it.isLive
+                                                        ? '<span class="lamp-dot is-live" title="当前生效"></span>'
+                                                        : it.isBound
+                                                          ? '<span class="lamp-dot is-bound" title="已绑定"></span>'
+                                                          : '') +
                                                     `<span class="picker-item-label">${esc(it.label)}</span>` +
-                                                    (it.tag ? `<span class="badge">${esc(it.tag)}</span>` : '') +
+                                                    (it.tag
+                                                        ? `<span class="badge ${it.tagKind === 'unbound' ? 'badge-unbound' : it.tagKind === 'bound' ? 'badge-bound' : ''}">${esc(it.tag)}</span>`
+                                                        : '') +
                                                     '</button>',
                                             )
                                             .join('')
@@ -195,37 +285,34 @@ export function createActions(ctxApi) {
                                 renderGroupedPicker([{ title: '酒馆预设', items }], cur || names[0] || '');
                             } else if (k === 'worldbook') {
                                 const all = lists.worldbooks || [];
-                                const globalSet = new Set((lists.global || []).filter((n) => all.includes(n)));
-                                const localList = [];
-                                const localSeen = new Set();
-                                const addLocal = (name, tag) => {
-                                    if (!name || !all.includes(name)) return;
-                                    if (localSeen.has(name)) {
-                                        const hit = localList.find((x) => x.value === name);
-                                        if (hit && !hit.tag.includes(tag)) hit.tag += '/' + tag;
-                                        return;
-                                    }
-                                    localSeen.add(name);
-                                    localList.push({ value: name, label: name, isLive: true, tag });
-                                };
-                                addLocal(lists.mainWorld, '角色主书');
-                                for (const a of lists.auxiliary || []) addLocal(a, '角色附加');
-                                addLocal(lists.chatWorld, '当前聊天');
-
-                                const globalItems = [...globalSet].map((n) => ({
-                                    value: n,
-                                    label: n,
-                                    isLive: true,
-                                    tag: '全局',
-                                }));
-                                const otherItems = all
-                                    .filter((n) => !globalSet.has(n) && !localSeen.has(n))
-                                    .map((n) => ({ value: n, label: n }));
+                                const groupMap = { global: [], local: [], bound: [], unbound: [] };
+                                for (const n of all) {
+                                    const info = describeWorldbookBinding(lists, n);
+                                    groupMap[info.group].push({
+                                        value: n,
+                                        label: n,
+                                        isLive: info.isActive,
+                                        isBound: info.isBound && !info.isActive,
+                                        tag: info.badgeText,
+                                        tagKind: info.badgeKind,
+                                        tooltip: `${n}（${info.tooltip}）`,
+                                    });
+                                }
                                 const groups = [];
-                                if (globalItems.length) groups.push({ title: '全局世界书', items: globalItems });
-                                if (localList.length) groups.push({ title: '局部世界书（角色 / 聊天）', items: localList });
-                                if (otherItems.length) groups.push({ title: '其他世界书', items: otherItems });
-                                const firstDefault = globalItems[0]?.value || localList[0]?.value || otherItems[0]?.value || '';
+                                if (groupMap.global.length)
+                                    groups.push({ title: '全局世界书', items: groupMap.global });
+                                if (groupMap.local.length)
+                                    groups.push({ title: '当前生效（角色 / 人设 / 聊天）', items: groupMap.local });
+                                if (groupMap.bound.length)
+                                    groups.push({ title: '已绑定（其他角色 / 人设）', items: groupMap.bound });
+                                if (groupMap.unbound.length)
+                                    groups.push({ title: '未绑定世界书', items: groupMap.unbound });
+                                const firstDefault =
+                                    groupMap.global[0]?.value ||
+                                    groupMap.local[0]?.value ||
+                                    groupMap.bound[0]?.value ||
+                                    groupMap.unbound[0]?.value ||
+                                    '';
                                 renderGroupedPicker(groups, firstDefault);
                             } else if (k === 'character') {
                                 const res = await charCall('list', { refresh: false });
@@ -548,6 +635,9 @@ export function createActions(ctxApi) {
         if (d.kind === 'character') {
             const res = await charCall('rename', { avatar: d.avatar || d.sourceName, newName });
             ctxApi.setCharacterCatalog?.(res.list);
+            try {
+                ctxApi.runtime().lists = await rpc('documents.list');
+            } catch {}
             d.name = res.name;
             d.avatar = res.avatar;
             d.sourceName = res.avatar;
@@ -617,6 +707,9 @@ export function createActions(ctxApi) {
                 deleteChats: Boolean(v.deleteChats),
             });
             ctxApi.setCharacterCatalog?.(res.list);
+            try {
+                ctxApi.runtime().lists = await rpc('documents.list');
+            } catch {}
             await ctxApi.closeTab(tab.id, true);
             notify('已删除角色卡「' + d.name + '」（已自动备份）');
             return;
@@ -784,7 +877,7 @@ export function createActions(ctxApi) {
             applyScope: chosenScope,
             target: chosenScope,
         });
-        const canEnableToggle = ['promptContinuation', 'promptSimulation', 'contentReplace'].includes(d.kind);
+        const canEnableToggle = ['plot', 'promptContinuation', 'promptSimulation', 'contentReplace'].includes(d.kind);
         let diffSection = '';
         if (isPromptKind(d.kind) && preview.before && preview.after) {
             const changedGroups = Object.keys(preview.after.groups).filter(
@@ -886,9 +979,44 @@ export function createActions(ctxApi) {
         const caps = await dbCall('capabilities');
         ctxApi.setDbCaps(caps);
         const f = caps.features || {};
+        const rt = caps.runtime || {};
+        const us = rt.userscript || null;
+        const usSectionHtml = us
+            ? `<div class="settings-card" style="margin-bottom:10px">
+                  <div class="settings-card-head">
+                      <strong>酒馆助手脚本 · ${esc(us.name || '数据库')}</strong>
+                      <label class="mini-switch" title="启用/停用该酒馆助手脚本">
+                          <input type="checkbox" data-us-enabled ${us.enabled ? 'checked' : ''}><span></span>
+                      </label>
+                  </div>
+                  ${
+                      us.isLegacyRuntime
+                          ? '<p class="muted" style="color:var(--warn);margin:4px 0 8px">检测到旧版工作台遗留的本地 runtime 路径；填写原版版本号（如 test30.5）并点击「保存脚本版本」即可切换回官方 CDN。</p>'
+                          : !us.globalEnabled
+                            ? '<p class="muted" style="margin:4px 0 8px">提示：酒馆助手「全局脚本总开关」当前处于关闭状态。</p>'
+                            : ''
+                  }
+                  <div class="row" style="gap:6px;align-items:flex-end;flex-wrap:wrap">
+                      <label class="field" style="flex:0 0 150px;margin:0">
+                          <span>版本号 (@tag)</span>
+                          <input type="text" data-us-ver value="${esc(us.versionTag || '')}" placeholder="如 test30.5">
+                      </label>
+                      <label class="field" style="flex:1 1 240px;margin:0">
+                          <span>CDN 导入地址</span>
+                          <input type="text" data-us-url value="${esc(us.importUrl || '')}" placeholder="https://gcore.jsdelivr.net/gh/AlbusKen/shujuku@版本/index.js">
+                      </label>
+                      <button type="button" class="mini-btn primary" data-us-save style="height:30px">保存脚本版本</button>
+                  </div>
+              </div>`
+            : '';
+
         await modal(
-            '数据库功能开关（含未启用模块）',
-            '<p class="muted">即使某功能在数据库中处于关闭状态，你依然可以在工作台编辑并保存其预设/提示词；也可在此直接启停开关。</p>' +
+            '数据库管理与功能开关',
+            `<div class="db-segment" style="margin-bottom:10px">
+                <div>当前运行形态：<strong data-rt-label>${esc(rt.label || caps.message || '未知')}</strong></div>
+            </div>` +
+                usSectionHtml +
+                '<p class="muted" style="margin-top:0">即使某功能在数据库中处于关闭状态，依然可在工作台编辑并保存其预设/提示词；也可在此直接启停各模块总开关。</p>' +
                 '<div class="feature-toggle-grid">' +
                 FEATURE_LABELS.map(
                     ([k, label]) =>
@@ -896,8 +1024,62 @@ export function createActions(ctxApi) {
                 ).join('') +
                 '</div>',
             {
+                wide: Boolean(us),
                 submit: null,
                 onMount(dialog) {
+                    const verInp = $('[data-us-ver]', dialog);
+                    const urlInp = $('[data-us-url]', dialog);
+                    const enInp = $('[data-us-enabled]', dialog);
+                    const saveBtn = $('[data-us-save]', dialog);
+                    const rtLabel = $('[data-rt-label]', dialog);
+
+                    if (verInp && urlInp) {
+                        verInp.oninput = () => {
+                            const v = verInp.value.trim().replace(/^@+/, '');
+                            if (!v) return;
+                            const cur = urlInp.value.trim();
+                            if (!cur || /preset-worldbook-workbench\/runtime\/shujuku/i.test(cur)) {
+                                urlInp.value = `https://gcore.jsdelivr.net/gh/AlbusKen/shujuku@${v}/index.js`;
+                            } else if (/\/shujuku@[^/'"?#]+\//i.test(cur)) {
+                                urlInp.value = cur.replace(/(\/shujuku@)[^/'"?#]+(\/)/i, `$1${v}$2`);
+                            }
+                        };
+                    }
+
+                    const pushUserscriptPatch = async (patch, tip) => {
+                        const res = await dbCall('updateUserscript', { scriptId: us?.id || '', ...patch });
+                        if (res.needsReload) ctxApi.markNeedsReload();
+                        const nextCaps = await dbCall('capabilities');
+                        ctxApi.setDbCaps(nextCaps);
+                        if (rtLabel && nextCaps.runtime?.label) rtLabel.textContent = nextCaps.runtime.label;
+                        if (verInp && nextCaps.runtime?.userscript) {
+                            verInp.value = nextCaps.runtime.userscript.versionTag || '';
+                        }
+                        if (urlInp && nextCaps.runtime?.userscript) {
+                            urlInp.value = nextCaps.runtime.userscript.importUrl || '';
+                        }
+                        ctxApi.refreshView();
+                        notify(tip + (res.hotReloaded ? '（酒馆助手已热重载脚本）' : '（刷新酒馆后生效）'));
+                    };
+
+                    if (enInp) {
+                        enInp.onchange = run(async () => {
+                            await pushUserscriptPatch(
+                                { enabled: enInp.checked },
+                                enInp.checked ? '已启用酒馆助手数据库脚本' : '已停用酒馆助手数据库脚本',
+                            );
+                        });
+                    }
+
+                    if (saveBtn) {
+                        saveBtn.onclick = run(async () => {
+                            const versionTag = verInp?.value?.trim() || '';
+                            const importUrl = urlInp?.value?.trim() || '';
+                            if (!versionTag && !importUrl) throw Error('请填写版本号或导入地址');
+                            await pushUserscriptPatch({ versionTag, importUrl }, '数据库脚本版本已保存');
+                        });
+                    }
+
                     for (const inp of $$('[data-ft-key]', dialog)) {
                         inp.onchange = run(async () => {
                             const res = await dbCall('toggleFeature', {
@@ -908,7 +1090,9 @@ export function createActions(ctxApi) {
                             const nextCaps = await dbCall('capabilities');
                             ctxApi.setDbCaps(nextCaps);
                             ctxApi.refreshView();
-                            notify((inp.checked ? '已开启：' : '已关闭：') + inp.dataset.ftKey);
+                            const labelText =
+                                FEATURE_LABELS.find(([k]) => k === inp.dataset.ftKey)?.[1] || inp.dataset.ftKey;
+                            notify((inp.checked ? '已开启：' : '已关闭：') + labelText);
                         });
                     }
                 },
@@ -1210,17 +1394,81 @@ export function createActions(ctxApi) {
 
     async function openBindingsDialog(d) {
         if (!d || d.kind !== 'worldbook' || !d.sourceName) throw Error('请先保存世界书后再管理绑定');
-        const l = ctxApi.runtime().lists || {};
+        let l = ctxApi.runtime().lists || {};
+        try {
+            l = await rpc('documents.list');
+            ctxApi.runtime().lists = l;
+        } catch {}
         const name = d.sourceName;
+        const info = describeWorldbookBinding(l, name);
+        const charRowsHtml = info.characters.length
+            ? info.characters
+                  .map((c) => {
+                      const roleTag = c.primary && c.auxiliary ? '主+附' : c.primary ? '主世界书' : '附加世界书';
+                      return `<div class="settings-row">
+                          <span>
+                              <strong>${esc(c.name)}</strong>
+                              <span class="badge">${esc(roleTag)}</span>
+                              ${c.isCurrent ? '<span class="badge badge-live">当前角色</span>' : ''}
+                          </span>
+                          <button type="button" class="mini-btn" data-jump-char="${esc(c.avatar)}">打开角色卡</button>
+                      </div>`;
+                  })
+                  .join('')
+            : '';
+        const personaRowsHtml = info.personas.length
+            ? info.personas
+                  .map(
+                      (p) => `<div class="settings-row">
+                          <span>
+                              <strong>${esc(p.name)}</strong>
+                              <span class="badge">用户人设</span>
+                              ${p.isCurrent ? '<span class="badge badge-live">当前人设</span>' : ''}
+                          </span>
+                      </div>`,
+                  )
+                  .join('')
+            : '';
+        const refCardBody =
+            charRowsHtml || personaRowsHtml
+                ? `<div class="entry-list" style="max-height:200px;overflow:auto">${charRowsHtml}${personaRowsHtml}</div>`
+                : `<p class="muted" style="margin:0">${
+                      info.isBound
+                          ? '当前仅绑定于全局世界书或当前聊天，未被任何角色卡或用户人设单独绑定。'
+                          : '当前没有任何全局、角色卡、用户人设或当前聊天绑定此世界书。'
+                  }</p>`;
+
+        let jumpAvatar = '';
         const v = await modal(
             '世界书绑定 · ' + name,
-            `<p class="muted">当前角色：${esc(l.characterName || '未打开角色')}</p>` +
+            `<p class="muted" style="margin-top:0">当前对话角色：<strong>${esc(l.characterName || '未打开角色')}</strong></p>` +
                 field('global', '全局世界书', (l.global || []).includes(name), 'checkbox') +
                 field('chat', '当前聊天世界书', l.chatWorld === name, 'checkbox') +
                 field('primary', '当前角色主世界书', l.mainWorld === name, 'checkbox') +
-                field('auxiliary', '当前角色附加世界书', (l.auxiliary || []).includes(name), 'checkbox'),
-            { submit: '更新绑定' },
+                field('auxiliary', '当前角色附加世界书', (l.auxiliary || []).includes(name), 'checkbox') +
+                `<div class="settings-card" style="margin-top:10px">
+                    <div class="settings-card-head">
+                        <strong>全库绑定引用明细</strong>
+                        <span class="badge ${info.badgeKind === 'live' ? 'badge-live' : info.badgeKind === 'bound' ? 'badge-bound' : 'badge-unbound'}">${esc(info.badgeText)}</span>
+                    </div>
+                    ${refCardBody}
+                </div>`,
+            {
+                submit: '更新绑定',
+                onMount(dialog, close) {
+                    for (const btn of $$('[data-jump-char]', dialog)) {
+                        btn.onclick = () => {
+                            jumpAvatar = btn.dataset.jumpChar || '';
+                            close(null);
+                        };
+                    }
+                },
+            },
         );
+        if (jumpAvatar) {
+            await openExistingTab('character', jumpAvatar);
+            return;
+        }
         if (!v) return;
         let nextLists = l;
         for (const [target, cur, next] of [
@@ -1381,6 +1629,9 @@ export function createActions(ctxApi) {
             auxiliaryWorlds: v.auxiliaryWorlds,
         });
         ctxApi.setCharacterCatalog?.(res.list);
+        try {
+            ctxApi.runtime().lists = await rpc('documents.list');
+        } catch {}
         d.raw.data ||= {};
         d.raw.data.extensions ||= {};
         d.raw.data.extensions.world = res.primaryWorld;
@@ -1507,6 +1758,9 @@ export function createActions(ctxApi) {
         if (!v) return false;
         const res = await charCall('delete', { avatars: list, deleteChats: Boolean(v.deleteChats) });
         ctxApi.setCharacterCatalog?.(res.list);
+        try {
+            ctxApi.runtime().lists = await rpc('documents.list');
+        } catch {}
         for (const avatar of res.deleted || []) {
             const opened = ctxApi.findTab('character', avatar);
             if (opened) await ctxApi.closeTab(opened.id, true);

@@ -37,7 +37,7 @@ import {
     nextWorldStrategy,
     applyWorldStrategy,
 } from './inspector.js';
-import { createActions, dbCall, charCall, KIND_LABEL } from './workspace-actions.js';
+import { createActions, dbCall, charCall, KIND_LABEL, describeWorldbookBinding } from './workspace-actions.js';
 import { openSettings } from './settings.js';
 
 const META_STORAGE_KEY = 'workspace-meta-v2';
@@ -75,6 +75,7 @@ let navLibKind = 'preset'; // 当前预设库展示的文档类型（不含角�
 let navLibSearch = '';
 let navLibSortMode = 'default'; // 'default' | 'name'
 let navLibWorldSort = 'category'; // 'category' 分类顺序 | 'default' 默认顺序 | 'name' 字母排序
+let navLibWorldBindFilter = 'all'; // 'all' | 'bound' | 'unbound'
 let navLibSortDir = 'asc'; // 'asc' | 'desc'
 let navPaneMode = 'library'; // 'library' 预设库 | 'characters' 角色卡库 | 'chats' 聊天记录管理
 let charCatalog = null; // { items: [], allTags: [], currentAvatar: '' }
@@ -1766,22 +1767,7 @@ function renderCharacterNavPanel(col, d) {
 }
 
 function worldbookCategoryInfo(lists, name) {
-    const globalSet = new Set(lists?.global || []);
-    const mainWorld = lists?.mainWorld || '';
-    const auxSet = new Set(lists?.auxiliary || []);
-    const chatWorld = lists?.chatWorld || '';
-    const isGlobal = globalSet.has(name);
-    const isMain = Boolean(mainWorld && mainWorld === name);
-    const isAux = auxSet.has(name);
-    const isChat = Boolean(chatWorld && chatWorld === name);
-    const tags = [];
-    if (isGlobal) tags.push('全局');
-    if (isMain) tags.push('角色主');
-    if (isAux) tags.push('角色附');
-    if (isChat) tags.push('聊天');
-    const isLocal = isMain || isAux || isChat;
-    const group = isGlobal ? 'global' : isLocal ? 'local' : 'other';
-    return { isActive: isGlobal || isLocal, group, tags };
+    return describeWorldbookBinding(lists, name);
 }
 
 function renderNavPanel() {
@@ -1919,7 +1905,16 @@ function renderNavPanel() {
         : curKind === 'worldbook'
           ? selectableNames.map((name) => {
                 const info = worldbookCategoryInfo(runtime.lists, name);
-                return { name, isActive: info.isActive, group: info.group, tags: info.tags };
+                return {
+                    name,
+                    isActive: info.isActive,
+                    isBound: info.isBound,
+                    group: info.group,
+                    tags: info.tags,
+                    badgeKind: info.badgeKind,
+                    badgeText: info.badgeText,
+                    tooltip: info.tooltip,
+                };
             })
           : selectableNames.map((name) => ({
                 name,
@@ -1931,14 +1926,17 @@ function renderNavPanel() {
     const getVisibleLibEntries = () => {
         const q = navLibSearch.trim().toLowerCase();
         let arr = q ? rawLibEntries.filter((x) => x.name.toLowerCase().includes(q)) : [...rawLibEntries];
+        if (curKind === 'worldbook' && navLibWorldBindFilter !== 'all') {
+            arr = arr.filter((x) => (navLibWorldBindFilter === 'bound' ? x.isBound : !x.isBound));
+        }
         if (curSortMode === 'name') {
             const mult = navLibSortDir === 'desc' ? -1 : 1;
             arr.sort((a, b) => a.name.localeCompare(b.name, 'zh-CN', { numeric: true }) * mult);
         } else if (curKind === 'worldbook' && curSortMode === 'category') {
-            const rank = { global: 0, local: 1, other: 2 };
+            const rank = { global: 0, local: 1, bound: 2, unbound: 3, other: 4 };
             const dir = navLibSortDir === 'desc' ? -1 : 1;
             arr.sort((a, b) => {
-                const r = rank[a.group] - rank[b.group];
+                const r = (rank[a.group] ?? 4) - (rank[b.group] ?? 4);
                 if (r !== 0) return r;
                 return a.name.localeCompare(b.name, 'zh-CN', { numeric: true }) * dir;
             });
@@ -1957,24 +1955,42 @@ function renderNavPanel() {
            </div>`
         : '';
 
+    const wbBoundCount = curKind === 'worldbook' ? rawLibEntries.filter((x) => x.isBound).length : 0;
+    const wbUnboundCount = curKind === 'worldbook' ? rawLibEntries.length - wbBoundCount : 0;
+    const worldBindFilterBar =
+        curKind === 'worldbook'
+            ? `<div class="filter-chips wb-bind-filter">
+                   <button type="button" class="chip ${navLibWorldBindFilter === 'all' ? 'active' : ''}" data-wb-bind-filter="all">全部 (${rawLibEntries.length})</button>
+                   <button type="button" class="chip ${navLibWorldBindFilter === 'bound' ? 'active' : ''}" data-wb-bind-filter="bound" title="全局、当前会话、任一角色卡或用户人设已绑定的世界书">已绑定 (${wbBoundCount})</button>
+                   <button type="button" class="chip ${navLibWorldBindFilter === 'unbound' ? 'active' : ''}" data-wb-bind-filter="unbound" title="全库没有任何全局、角色卡、人设或当前聊天引用的孤立世界书">未绑定 (${wbUnboundCount})</button>
+               </div>`
+            : '';
+
     const renderLibItem = (entry) => {
-        const { name, isActive: isActiveLive, tags } = entry;
+        const { name, isActive: isActiveLive, isBound, tags, badgeKind, badgeText, tooltip } = entry;
         const checked = navSelectedNames.has(name);
-        const tagText = Array.isArray(tags) && tags.length ? tags.join('·') : '';
-        const tagBadge = tagText ? `<span class="nav-badge">${esc(tagText)}</span>` : '';
-        const liveTip = isActiveLive ? `（${tagText || '当前实际生效'}）` : '';
+        const tagText = badgeText || (Array.isArray(tags) && tags.length ? tags.join('·') : '');
+        const badgeCls =
+            badgeKind === 'bound' ? ' is-bound' : badgeKind === 'unbound' ? ' is-unbound' : isActiveLive ? ' is-live' : '';
+        const tagBadge = tagText ? `<span class="nav-badge${badgeCls}">${esc(tagText)}</span>` : '';
+        const dotHtml = isActiveLive
+            ? `<span class="lamp-dot is-live" title="${esc(tooltip || tagText || '当前实际生效')}"></span>`
+            : isBound
+              ? `<span class="lamp-dot is-bound" title="${esc(tooltip || tagText || '已绑定')}"></span>`
+              : '';
+        const itemTitle = tooltip ? `${name}（${tooltip}）` : name + (isActiveLive ? `（${tagText || '当前实际生效'}）` : '');
         if (navSelectMode) {
             return `
-                <label class="nav-item nav-item-check ${checked ? 'active' : ''}" title="${esc(name + liveTip)}">
+                <label class="nav-item nav-item-check ${checked ? 'active' : ''}" title="${esc(itemTitle)}">
                     <input type="checkbox" data-nav-pick="${esc(name)}" ${checked ? 'checked' : ''}>
-                    ${isActiveLive ? `<span class="lamp-dot is-live" title="${esc(tagText || '当前实际生效')}"></span>` : ''}
+                    ${dotHtml}
                     <span class="nav-item-label">${esc(name)}</span>
                     ${tagBadge}
                 </label>`;
         }
         return `
-            <button type="button" class="nav-item ${d?.kind === curKind && d?.sourceName === name ? 'active' : ''}" data-nav-open-kind="${esc(curKind)}" data-nav-open-name="${esc(name)}" title="${esc(name + liveTip)}">
-                ${isActiveLive ? `<span class="lamp-dot is-live" title="${esc(tagText || '当前实际生效')}"></span>` : ''}
+            <button type="button" class="nav-item ${d?.kind === curKind && d?.sourceName === name ? 'active' : ''}" data-nav-open-kind="${esc(curKind)}" data-nav-open-name="${esc(name)}" title="${esc(itemTitle)}">
+                ${dotHtml}
                 <span class="nav-item-label">${esc(name)}</span>
                 ${tagBadge}
             </button>`;
@@ -1989,8 +2005,9 @@ function renderNavPanel() {
         } else if (curKind === 'worldbook' && curSortMode === 'category') {
             const groups = [
                 ['global', '全局世界书'],
-                ['local', '局部世界书（角色 / 聊天）'],
-                ['other', '其他世界书'],
+                ['local', '当前生效（角色 / 人设 / 聊天）'],
+                ['bound', '已绑定（其他角色 / 人设）'],
+                ['unbound', '未绑定世界书'],
             ];
             listBody = groups
                 .map(([key, label]) => {
@@ -2013,7 +2030,8 @@ function renderNavPanel() {
         );
     };
 
-    const countText = navLibSearch.trim()
+    const isFilteredLib = Boolean(navLibSearch.trim() || (curKind === 'worldbook' && navLibWorldBindFilter !== 'all'));
+    const countText = isFilteredLib
         ? `${initialVis.length}/${rawLibEntries.length}`
         : String(rawLibEntries.length);
 
@@ -2034,12 +2052,13 @@ function renderNavPanel() {
         </div>
         <div class="char-sort-bar">
             <select data-nav-lib-sort title="排序方式">
-                ${curKind === 'worldbook' ? `<option value="category" ${curSortMode === 'category' ? 'selected' : ''}>分类顺序（全局/局部/其他）</option>` : ''}
+                ${curKind === 'worldbook' ? `<option value="category" ${curSortMode === 'category' ? 'selected' : ''}>分类顺序（全局/生效/已绑/未绑）</option>` : ''}
                 <option value="default" ${curSortMode === 'default' ? 'selected' : ''}>默认顺序</option>
                 <option value="name" ${curSortMode === 'name' ? 'selected' : ''}>字母排序</option>
             </select>
             <button type="button" class="mini-btn" data-nav-lib-dir title="切换升序 / 降序">${navLibSortDir === 'asc' ? '升序 ↑' : '降序 ↓'}</button>
         </div>
+        ${worldBindFilterBar}
         <div class="char-search-wrap nav-search-row">
             <input type="search" data-nav-lib-search placeholder="搜索${esc(listTitle)}…" value="${esc(navLibSearch)}">
             <button type="button" class="nav-sel-toggle ${navSelectMode ? 'active' : ''}" data-nav-act="toggle-select" title="${navSelectMode ? '退出多选模式' : '批量选择并删除'}">${navSelectMode ? '取消' : '选择'}</button>
@@ -2117,7 +2136,8 @@ function renderNavPanel() {
         const vis = getVisibleLibEntries();
         const cnt = $('[data-lib-count]', col);
         if (cnt) {
-            cnt.textContent = navLibSearch.trim() ? `${vis.length}/${rawLibEntries.length}` : String(rawLibEntries.length);
+            const filtered = Boolean(navLibSearch.trim() || (curKind === 'worldbook' && navLibWorldBindFilter !== 'all'));
+            cnt.textContent = filtered ? `${vis.length}/${rawLibEntries.length}` : String(rawLibEntries.length);
         }
         const selAllBtn = $('[data-nav-act="sel-all"]', col);
         if (selAllBtn) {
@@ -2127,6 +2147,15 @@ function renderNavPanel() {
         libBox.innerHTML = drawLibListHtml();
         wireLibListEvents();
     };
+    for (const b of $$('[data-wb-bind-filter]', col)) {
+        b.onclick = () => {
+            navLibWorldBindFilter = b.dataset.wbBindFilter || 'all';
+            for (const x of $$('[data-wb-bind-filter]', col)) {
+                x.classList.toggle('active', x === b);
+            }
+            redrawLibList();
+        };
+    }
     const libSortSel = $('[data-nav-lib-sort]', col);
     if (libSortSel) {
         libSortSel.onchange = () => {
@@ -2553,6 +2582,26 @@ function renderSingleListPanel() {
           ? '<span class="badge badge-live" title="绿灯：来自酒馆/数据库当前实际配置，尚未保存到工作台预设库"><span class="lamp-dot is-live"></span>当前生效</span>'
           : '<span class="badge">已同步</span>';
 
+    const worldBindBadge =
+        d.kind === 'worldbook' && d.sourceName
+            ? (() => {
+                  const wb = describeWorldbookBinding(runtime.lists, d.sourceName);
+                  const cls =
+                      wb.badgeKind === 'live'
+                          ? 'badge-live'
+                          : wb.badgeKind === 'bound'
+                            ? 'badge-bound'
+                            : 'badge-unbound';
+                  const dot =
+                      wb.badgeKind === 'live'
+                          ? '<span class="lamp-dot is-live"></span>'
+                          : wb.badgeKind === 'bound'
+                            ? '<span class="lamp-dot is-bound"></span>'
+                            : '';
+                  return `<button type="button" class="badge badge-btn ${cls}" data-doc-act="bindings" title="${esc(wb.tooltip + '（点击管理世界书绑定与查看全库引用）')}">${dot}${esc(wb.badgeText)}</button>`;
+              })()
+            : '';
+
     let activateActive = false;
     let activateTitle = '切换到酒馆当前生效';
     if (d.kind === 'preset') {
@@ -2582,6 +2631,7 @@ function renderSingleListPanel() {
                 ${svg(tabIconName(d.kind), 15)}
                 <h2 title="${esc(d.name)}">${esc(d.name)}</h2>
                 ${statusBadge}
+                ${worldBindBadge}
             </div>
             <div class="panel-head-actions">
                 ${activateBtnHtml}
@@ -2751,6 +2801,7 @@ function wireSingleListEvents(col, tab, d, list, hits) {
             showPopMenu(btn, menuItems);
         },
         replace: () => actions.globalFindReplace(d),
+        bindings: () => actions.openBindingsDialog(d),
         'select-all': () => {
             const ids = list.map((e) => e.id);
             const allChecked = ids.length && ids.every((id) => d.selected.includes(id));

@@ -17,9 +17,9 @@ const DEFAULT_PRESET_NAME = {
 };
 const DELETED_DEFAULTS_KEY = 'pww_deleted_defaults_v1';
 
-const NS = 'shujuku_v120__userscript_settings_v1';
-const META_KEY = 'shujuku_v120_globalMeta_v1';
-const TEMPLATE_PRESETS_KEY = 'shujuku_v120_templatePresets_v1';
+const DEFAULT_PREFIX = 'shujuku_v120';
+const NS_SUFFIX = '__userscript_settings_v1';
+const DEFAULT_SHUJUKU_CDN_TPL = 'https://gcore.jsdelivr.net/gh/AlbusKen/shujuku@{ver}/index.js';
 const CONT_FIELD = '_qrf_continuation';
 const SIM_FIELD = '_qrf_world_simulation';
 const AGENT_WB_COMMENT = 'TavernDB-ACU-AgentWorldbookConfig';
@@ -116,12 +116,49 @@ function profileSlot(code) {
     return clean ? clean : '__default__';
 }
 
-function profileSettingsKey(code) {
-    return `shujuku_v120_profile_v1__${profileSlot(code)}__settings`;
+function parseUserscriptContent(content) {
+    const raw = String(content || '').trim();
+    const mUrl = raw.match(/import\s*['"]([^'"]+)['"]/);
+    const importUrl = mUrl ? mUrl[1] : '';
+    const mVer = importUrl.match(/\/shujuku@([^/'"?#]+)\//i);
+    const versionTag = mVer ? mVer[1] : '';
+    const isLegacyRuntime = /preset-worldbook-workbench\/runtime\/shujuku/i.test(raw);
+    return { importUrl, versionTag, isLegacyRuntime };
 }
 
-function profileTemplateKey(code) {
-    return `shujuku_v120_profile_v1__${profileSlot(code)}__template`;
+function isShujukuScriptNode(node) {
+    if (!node || node.type !== 'script') return false;
+    const content = String(node.content || '');
+    const name = String(node.name || '').trim();
+    if (/shujuku|AutoCardUpdaterAPI|__ACU_STAR_DB/i.test(content)) return true;
+    if (/^(?:数据库|龙血玄黄[·・\s]*数据库|shujuku)$/i.test(name)) return true;
+    return false;
+}
+
+function buildUpdatedScriptContent(oldContent, { versionTag, importUrl } = {}) {
+    const parsed = parseUserscriptContent(oldContent);
+    const cleanVer = String(versionTag ?? '').trim().replace(/^@+/, '');
+    const cleanUrl = String(importUrl ?? '').trim();
+    // 若用户直接修改了完整 URL（且与原 URL 不同），优先采用新 URL（若同时改了版本号则一并替换 URL 中的 @version）
+    if (cleanUrl && cleanUrl !== parsed.importUrl) {
+        let finalUrl = cleanUrl;
+        if (cleanVer && cleanVer !== parsed.versionTag && /\/shujuku@[^/'"?#]+\//i.test(finalUrl)) {
+            finalUrl = finalUrl.replace(/(\/shujuku@)[^/'"?#]+(\/)/i, `$1${cleanVer}$2`);
+        }
+        return `import '${finalUrl.replace(/'/g, '')}'`;
+    }
+    if (cleanVer) {
+        if (parsed.importUrl && !parsed.isLegacyRuntime && /\/shujuku@[^/'"?#]+\//i.test(parsed.importUrl)) {
+            const nextUrl = parsed.importUrl.replace(/(\/shujuku@)[^/'"?#]+(\/)/i, `$1${cleanVer}$2`);
+            return `import '${nextUrl.replace(/'/g, '')}'`;
+        }
+        const nextUrl = DEFAULT_SHUJUKU_CDN_TPL.replace('{ver}', cleanVer);
+        return `import '${nextUrl}'`;
+    }
+    if (cleanUrl) {
+        return `import '${cleanUrl.replace(/'/g, '')}'`;
+    }
+    return String(oldContent || '');
 }
 
 function defaultSegments(role = 'SYSTEM', content = '') {
@@ -266,7 +303,89 @@ function emptySimulationLedger() {
 }
 
 export function createDatabaseHost({ ctx, post, modules, encodeJson }) {
-    const api = () => window.AutoCardUpdaterAPI || null;
+    const win = () => (typeof window !== 'undefined' ? window : globalThis.window || null);
+    const docRoot = () => (typeof document !== 'undefined' ? document : globalThis.document || null);
+    const api = () => win()?.AutoCardUpdaterAPI || null;
+
+    function resolvePrefix() {
+        const us = ctx()?.extensionSettings?.__userscripts;
+        if (us && typeof us === 'object') {
+            if (us[DEFAULT_PREFIX + NS_SUFFIX]) return DEFAULT_PREFIX;
+            const found = Object.keys(us).find((k) => k.endsWith(NS_SUFFIX));
+            if (found) return found.slice(0, -NS_SUFFIX.length);
+        }
+        return DEFAULT_PREFIX;
+    }
+
+    function nsKey() {
+        return resolvePrefix() + NS_SUFFIX;
+    }
+    function metaKey() {
+        return resolvePrefix() + '_globalMeta_v1';
+    }
+    function templatePresetsKey() {
+        return resolvePrefix() + '_templatePresets_v1';
+    }
+    function profileSettingsKey(code) {
+        return `${resolvePrefix()}_profile_v1__${profileSlot(code)}__settings`;
+    }
+    function profileTemplateKey(code) {
+        return `${resolvePrefix()}_profile_v1__${profileSlot(code)}__template`;
+    }
+    function configIdbName() {
+        return resolvePrefix() + '_config_v1';
+    }
+
+    let idbOpenCache = { name: '', promise: null };
+    function openConfigIdb() {
+        const idb = win()?.indexedDB;
+        if (!idb || typeof idb.open !== 'function') return Promise.resolve(null);
+        const dbName = configIdbName();
+        if (idbOpenCache.name === dbName && idbOpenCache.promise) return idbOpenCache.promise;
+        const promise = new Promise((resolve) => {
+            try {
+                const req = idb.open(dbName, 1);
+                req.onupgradeneeded = () => {
+                    const db = req.result;
+                    if (!db.objectStoreNames.contains('kv')) db.createObjectStore('kv');
+                };
+                req.onsuccess = () => resolve(req.result);
+                req.onerror = () => resolve(null);
+            } catch {
+                resolve(null);
+            }
+        });
+        idbOpenCache = { name: dbName, promise };
+        return promise;
+    }
+
+    async function mirrorIdbSet(key, strVal) {
+        try {
+            const db = await openConfigIdb();
+            if (!db) return;
+            await new Promise((resolve) => {
+                const tx = db.transaction('kv', 'readwrite');
+                tx.objectStore('kv').put(String(strVal), key);
+                tx.oncomplete = () => resolve();
+                tx.onerror = () => resolve();
+                tx.onabort = () => resolve();
+            });
+        } catch {}
+    }
+
+    async function mirrorIdbDelete(key) {
+        try {
+            const db = await openConfigIdb();
+            if (!db) return;
+            await new Promise((resolve) => {
+                const tx = db.transaction('kv', 'readwrite');
+                tx.objectStore('kv').delete(key);
+                tx.oncomplete = () => resolve();
+                tx.onerror = () => resolve();
+                tx.onabort = () => resolve();
+            });
+        } catch {}
+    }
 
     function getNamespace(create = false) {
         const es = ctx()?.extensionSettings;
@@ -275,16 +394,42 @@ export function createDatabaseHost({ ctx, post, modules, encodeJson }) {
             if (!create) return null;
             es.__userscripts = {};
         }
-        if (!es.__userscripts[NS]) {
+        const k = nsKey();
+        if (!es.__userscripts[k]) {
             if (!create) return null;
-            es.__userscripts[NS] = {};
+            es.__userscripts[k] = {};
         }
-        return es.__userscripts[NS];
+        return es.__userscripts[k];
+    }
+
+    function bumpWrittenAt(ns) {
+        const prev = Number(ns.__acuSettingsWrittenAt || 0);
+        const next = Math.max(Date.now(), prev + 1);
+        ns.__acuSettingsWrittenAt = next;
+        void mirrorIdbSet('__acuSettingsWrittenAt', String(next));
+        return next;
+    }
+
+    function nsSet(key, strVal) {
+        const ns = getNamespace(true);
+        const v = String(strVal);
+        ns[key] = v;
+        bumpWrittenAt(ns);
+        void mirrorIdbSet(key, v);
+    }
+
+    function nsDelete(key) {
+        const ns = getNamespace(false);
+        if (ns && Object.prototype.hasOwnProperty.call(ns, key)) {
+            delete ns[key];
+            bumpWrittenAt(ns);
+        }
+        void mirrorIdbDelete(key);
     }
 
     function readGlobalMeta() {
         const ns = getNamespace(false);
-        return parseJsonSafe(ns?.[META_KEY], {
+        return parseJsonSafe(ns?.[metaKey()], {
             version: 1,
             activeIsolationCode: '',
             isolationCodeList: [],
@@ -293,9 +438,7 @@ export function createDatabaseHost({ ctx, post, modules, encodeJson }) {
     }
 
     function writeGlobalMeta(meta) {
-        const ns = getNamespace(true);
-        ns[META_KEY] = JSON.stringify(meta);
-        ns.__acuSettingsWrittenAt = Date.now();
+        nsSet(metaKey(), JSON.stringify(meta));
     }
 
     function activeIsolationCode() {
@@ -312,22 +455,18 @@ export function createDatabaseHost({ ctx, post, modules, encodeJson }) {
     }
 
     function writeProfileSettings(settingsObj) {
-        const ns = getNamespace(true);
-        ns[currentProfileKey()] = JSON.stringify(settingsObj);
-        ns.__acuSettingsWrittenAt = Date.now();
+        nsSet(currentProfileKey(), JSON.stringify(settingsObj));
     }
 
     function readTemplatePresets() {
         const ns = getNamespace(false);
-        const raw = parseJsonSafe(ns?.[TEMPLATE_PRESETS_KEY], { version: 1, presets: {} });
+        const raw = parseJsonSafe(ns?.[templatePresetsKey()], { version: 1, presets: {} });
         if (!raw.presets || typeof raw.presets !== 'object') raw.presets = {};
         return raw;
     }
 
     function writeTemplatePresets(store) {
-        const ns = getNamespace(true);
-        ns[TEMPLATE_PRESETS_KEY] = JSON.stringify(store);
-        ns.__acuSettingsWrittenAt = Date.now();
+        nsSet(templatePresetsKey(), JSON.stringify(store));
     }
 
     function libraryKey() {
@@ -343,9 +482,84 @@ export function createDatabaseHost({ ctx, post, modules, encodeJson }) {
     }
 
     function writePromptLibrary(lib) {
-        const ns = getNamespace(true);
-        ns[libraryKey()] = JSON.stringify(lib);
-        ns.__acuSettingsWrittenAt = Date.now();
+        nsSet(libraryKey(), JSON.stringify(lib));
+    }
+
+    function collectTavernHelperDbScripts() {
+        const th = win()?.TavernHelper;
+        const trees =
+            safeCall(() => (typeof th?.getScriptTrees === 'function' ? th.getScriptTrees({ type: 'global' }) : null)) ||
+            ctx()?.extensionSettings?.tavern_helper?.script?.scripts ||
+            [];
+        const globalEnabled = ctx()?.extensionSettings?.tavern_helper?.script?.enabled?.global !== false;
+        const matches = [];
+        for (const item of Array.isArray(trees) ? trees : []) {
+            if (!item || typeof item !== 'object') continue;
+            if (item.type === 'script') {
+                if (isShujukuScriptNode(item)) matches.push({ node: item, folderEnabled: true });
+            } else if (Array.isArray(item.scripts)) {
+                for (const sub of item.scripts) {
+                    if (isShujukuScriptNode(sub)) {
+                        matches.push({ node: sub, folderEnabled: item.enabled !== false });
+                    }
+                }
+            }
+        }
+        return { matches, globalEnabled, hasTavernHelperApi: Boolean(th?.updateScriptTreesWith) };
+    }
+
+    function detectRuntimeInfo() {
+        const { matches, globalEnabled, hasTavernHelperApi } = collectTavernHelperDbScripts();
+        const picked = matches.find((m) => m.node.enabled && m.folderEnabled) || matches[0] || null;
+        const d = docRoot();
+        const hasExtDom = Boolean(
+            d?.querySelector?.(
+                'script[src*="/extensions/third-party/shujuku/"], link[href*="/extensions/third-party/shujuku/"]',
+            ),
+        );
+        const scriptActive = Boolean(
+            picked &&
+                globalEnabled &&
+                picked.folderEnabled &&
+                picked.node.enabled &&
+                (!d?.getElementById || Boolean(d.getElementById('TH-script--' + picked.node.id)) || Boolean(api())),
+        );
+        let userscript = null;
+        if (picked) {
+            const parsed = parseUserscriptContent(picked.node.content);
+            userscript = {
+                found: true,
+                id: String(picked.node.id || ''),
+                name: String(picked.node.name || '数据库'),
+                enabled: Boolean(picked.node.enabled),
+                folderEnabled: Boolean(picked.folderEnabled),
+                globalEnabled,
+                hasTavernHelperApi,
+                importUrl: parsed.importUrl,
+                versionTag: parsed.versionTag,
+                isLegacyRuntime: parsed.isLegacyRuntime,
+                content: String(picked.node.content || ''),
+            };
+        }
+        const hasApi = Boolean(api());
+        let installKind = 'offline';
+        let label = '离线配置模式（数据库当前未启用）';
+        if (scriptActive && hasExtDom) {
+            installKind = 'both';
+            label = '脚本版 + 拓展版同时启用（建议在酒馆中关闭其一避免冲突）';
+        } else if (scriptActive || (userscript?.enabled && globalEnabled && hasApi && !hasExtDom)) {
+            installKind = 'userscript';
+            label = userscript?.versionTag
+                ? `酒馆助手脚本版（@${userscript.versionTag}）`
+                : '酒馆助手脚本版';
+        } else if (hasExtDom || hasApi) {
+            installKind = 'extension';
+            label = '酒馆拓展版';
+        } else if (userscript) {
+            installKind = 'userscript-disabled';
+            label = '已检测到酒馆助手数据库脚本（当前未启用）';
+        }
+        return { installKind, label, hasApi, hasExtension: hasExtDom, userscript };
     }
 
     async function persistSettingsNow() {
@@ -398,14 +612,15 @@ export function createDatabaseHost({ ctx, post, modules, encodeJson }) {
 
     function readFeatureFlags() {
         const a = api();
-        if (a?.features?.getAll) {
-            try {
-                return a.features.getAll();
-            } catch {}
-        }
         const prof = readProfileSettings();
         const meta = readGlobalMeta();
-        return {
+        const liveFeatures = safeCall(() => a?.features?.getAll?.()) || null;
+        const liveCr = safeCall(() => a?.contentReplace?.getSettings?.()) || null;
+        const plotEnabledFromStore =
+            typeof meta.plotEnabledGlobal === 'boolean'
+                ? meta.plotEnabledGlobal
+                : Boolean(prof.plotSettings?.enabled);
+        const base = {
             autoUpdateEnabled: prof.autoUpdateEnabled !== false,
             silentModeEnabled: Boolean(prof.silentModeEnabled),
             desktopPetEnabled: prof.desktopPetEnabled !== false,
@@ -414,10 +629,14 @@ export function createDatabaseHost({ ctx, post, modules, encodeJson }) {
             continuationPageEnabled: prof.continuationPageEnabled !== false,
             worldSimulationPageEnabled: prof.worldSimulationPageEnabled === true,
             externalImportPageEnabled: prof.externalImportPageEnabled !== false,
-            plotEnabled: Boolean(prof.plotSettings?.enabled),
-            contentReplaceEnabled: Boolean(prof.contentOptimizationSettings?.enabled),
+            plotEnabled: plotEnabledFromStore,
+            contentReplaceEnabled:
+                typeof liveCr?.enabled === 'boolean'
+                    ? liveCr.enabled
+                    : Boolean(prof.contentOptimizationSettings?.enabled),
             vectorMemoryEnabled: Boolean(meta.vectorMemoryConfigGlobal?.enabled),
         };
+        return liveFeatures && typeof liveFeatures === 'object' ? { ...base, ...liveFeatures } : base;
     }
 
     async function readAgentWorldbookEntry() {
@@ -451,10 +670,9 @@ export function createDatabaseHost({ ctx, post, modules, encodeJson }) {
     }
 
     function markDefaultDeleted(kind) {
-        const ns = getNamespace(true);
         const set = readDeletedDefaults();
         set.add(kind);
-        ns[DELETED_DEFAULTS_KEY] = JSON.stringify([...set]);
+        nsSet(DELETED_DEFAULTS_KEY, JSON.stringify([...set]));
     }
 
     function builtinDefault(kind) {
@@ -634,8 +852,7 @@ export function createDatabaseHost({ ctx, post, modules, encodeJson }) {
         const ns = getNamespace(true);
         const all = parseJsonSafe(ns[pendingChatKey()], {});
         all[kind] = clone(bundle);
-        ns[pendingChatKey()] = JSON.stringify(all);
-        ns.__acuSettingsWrittenAt = Date.now();
+        nsSet(pendingChatKey(), JSON.stringify(all));
     }
 
     async function readCurrentPrompt(kind, target) {
@@ -817,23 +1034,69 @@ export function createDatabaseHost({ ctx, post, modules, encodeJson }) {
             const hasNativeApi = Boolean(api());
             const hasSettingsStore = Boolean(ns);
             const scope = currentScope();
+            const runtime = detectRuntimeInfo();
             return {
-                available: hasNativeApi || hasSettingsStore,
-                version: '0.4.0-direct',
+                available: hasNativeApi || hasSettingsStore || Boolean(runtime.userscript),
+                version: '0.4.1-direct',
                 mode: hasNativeApi ? 'direct+native-api' : 'direct-settings',
                 serverStorage: true,
                 hasNativeApi,
                 hasSettingsStore,
+                runtime,
                 kinds: Object.keys(SCOPES),
                 scopes: SCOPES,
                 promptScope: scope,
                 scope,
                 features: readFeatureFlags(),
                 message: hasNativeApi
-                    ? '已直连数据库 1.3.x（免管理桥 · 公开 API + 设置直写）'
-                    : hasSettingsStore
-                      ? '已直连酒馆数据库设置（离线编辑模式，无需启用数据库插件）'
+                    ? `已直连数据库（${runtime.label} · 公开 API + 双存储镜像）`
+                    : hasSettingsStore || runtime.userscript
+                      ? `已直连酒馆数据库配置（${runtime.label}）`
                       : '未检测到数据库设置记录；新建保存将自动创建数据库命名空间',
+            };
+        },
+
+        async updateUserscript({ scriptId = '', versionTag, importUrl, enabled } = {}) {
+            const th = win()?.TavernHelper;
+            const esTh = ctx()?.extensionSettings?.tavern_helper;
+            let updatedNode = null;
+            const applyPatch = (items) => {
+                if (!Array.isArray(items)) return items;
+                return items.map((item) => {
+                    if (!item || typeof item !== 'object') return item;
+                    if (item.type === 'script') {
+                        const match = scriptId ? item.id === scriptId : isShujukuScriptNode(item);
+                        if (!match || updatedNode) return item;
+                        const next = clone(item);
+                        if (versionTag !== undefined || importUrl !== undefined) {
+                            next.content = buildUpdatedScriptContent(next.content, { versionTag, importUrl });
+                        }
+                        if (typeof enabled === 'boolean') next.enabled = enabled;
+                        updatedNode = next;
+                        return next;
+                    }
+                    if (Array.isArray(item.scripts)) {
+                        return { ...item, scripts: applyPatch(item.scripts) };
+                    }
+                    return item;
+                });
+            };
+            let hotReloaded = false;
+            if (typeof th?.updateScriptTreesWith === 'function') {
+                await th.updateScriptTreesWith((trees) => applyPatch(trees), { type: 'global' });
+                hotReloaded = true;
+            } else if (Array.isArray(esTh?.script?.scripts)) {
+                esTh.script.scripts = applyPatch(esTh.script.scripts);
+            } else {
+                throw Error('未检测到酒馆助手（TavernHelper）全局脚本配置');
+            }
+            if (!updatedNode) throw Error('未在酒馆助手中找到数据库脚本');
+            await persistSettingsNow();
+            return {
+                ok: true,
+                hotReloaded,
+                needsReload: !hotReloaded,
+                runtime: detectRuntimeInfo(),
             };
         },
 
@@ -842,13 +1105,29 @@ export function createDatabaseHost({ ctx, post, modules, encodeJson }) {
             const a = api();
             if (FEATURE_KEYS.includes(key) && typeof a?.features?.set === 'function') {
                 const all = a.features.set(key, bool);
+                const prof = readProfileSettings();
+                prof[key] = bool;
+                writeProfileSettings(prof);
+                await persistSettingsNow();
                 return { features: { ...readFeatureFlags(), ...all }, needsReload: false };
+            }
+            if (key === 'contentReplaceEnabled' && typeof a?.contentReplace?.updateSettings === 'function') {
+                safeCall(() => a.contentReplace.updateSettings({ enabled: bool }));
+                const prof = readProfileSettings();
+                prof.contentOptimizationSettings ||= {};
+                prof.contentOptimizationSettings.enabled = bool;
+                writeProfileSettings(prof);
+                await persistSettingsNow();
+                return { features: readFeatureFlags(), needsReload: false };
             }
             const prof = readProfileSettings();
             if (key === 'plotEnabled') {
                 prof.plotSettings ||= {};
                 prof.plotSettings.enabled = bool;
                 writeProfileSettings(prof);
+                const meta = readGlobalMeta();
+                meta.plotEnabledGlobal = bool;
+                writeGlobalMeta(meta);
             } else if (key === 'contentReplaceEnabled') {
                 prof.contentOptimizationSettings ||= {};
                 prof.contentOptimizationSettings.enabled = bool;
@@ -1302,8 +1581,10 @@ export function createDatabaseHost({ ctx, post, modules, encodeJson }) {
             let value = {};
             if (kind === 'plot') {
                 const ps = prof.plotSettings || {};
+                const plotEnabled =
+                    typeof meta.plotEnabledGlobal === 'boolean' ? meta.plotEnabledGlobal : Boolean(ps.enabled);
                 value = {
-                    enabled: Boolean(ps.enabled),
+                    enabled: plotEnabled,
                     plotApiPreset: prof.plotApiPreset || '',
                     minLength: ps.minLength ?? 0,
                     contextTurnCount: ps.contextTurnCount ?? 6,
@@ -1322,7 +1603,8 @@ export function createDatabaseHost({ ctx, post, modules, encodeJson }) {
                     strictJsonTableFillEnabled: Boolean(prof.strictJsonTableFillEnabled),
                 };
             } else if (kind === 'contentReplace') {
-                const cos = prof.contentOptimizationSettings || {};
+                const liveCr = safeCall(() => api()?.contentReplace?.getSettings?.()) || null;
+                const cos = { ...(prof.contentOptimizationSettings || {}), ...(liveCr || {}) };
                 value = {
                     enabled: Boolean(cos.enabled),
                     apiPreset: cos.apiPreset || '',
@@ -1358,7 +1640,8 @@ export function createDatabaseHost({ ctx, post, modules, encodeJson }) {
             let needsReload = Boolean(a);
             if (kind === 'plot') {
                 prof.plotSettings ||= {};
-                prof.plotSettings.enabled = Boolean(value.enabled);
+                const plotEnabled = Boolean(value.enabled);
+                prof.plotSettings.enabled = plotEnabled;
                 if (value.plotApiPreset !== undefined) prof.plotApiPreset = String(value.plotApiPreset || '');
                 if (value.minLength !== undefined) prof.plotSettings.minLength = Number(value.minLength) || 0;
                 if (value.contextTurnCount !== undefined)
@@ -1367,6 +1650,9 @@ export function createDatabaseHost({ ctx, post, modules, encodeJson }) {
                 if (value.extractInjectTags !== undefined)
                     prof.plotSettings.extractInjectTags = String(value.extractInjectTags || '');
                 writeProfileSettings(prof);
+                const meta = readGlobalMeta();
+                meta.plotEnabledGlobal = plotEnabled;
+                writeGlobalMeta(meta);
             } else if (kind === 'tableTemplate') {
                 if (typeof a?.setUpdateConfigParams === 'function') {
                     a.setUpdateConfigParams({
@@ -1389,21 +1675,28 @@ export function createDatabaseHost({ ctx, post, modules, encodeJson }) {
                 freshProf.strictJsonTableFillEnabled = Boolean(value.strictJsonTableFillEnabled);
                 writeProfileSettings(freshProf);
             } else if (kind === 'contentReplace') {
-                prof.contentOptimizationSettings ||= {};
-                Object.assign(prof.contentOptimizationSettings, {
+                const patch = {
                     enabled: Boolean(value.enabled),
                     apiPreset: String(value.apiPreset || ''),
                     seamlessMode: Boolean(value.seamlessMode),
                     autoApply: Boolean(value.autoApply),
                     showDiff: Boolean(value.showDiff),
-                    minLength: Number(value.minLength ?? 0),
-                    maxOptimizations: Number(value.maxOptimizations ?? 1),
-                    loopCount: Number(value.loopCount ?? 1),
-                    retryCount: Number(value.retryCount ?? 2),
+                    minLength: Math.max(0, Number(value.minLength ?? 0) || 0),
+                    maxOptimizations: Math.max(1, Math.min(100, Number(value.maxOptimizations ?? 1) || 1)),
+                    loopCount: Math.max(1, Math.min(10, Number(value.loopCount ?? 1) || 1)),
+                    retryCount: Math.max(1, Math.min(10, Number(value.retryCount ?? 2) || 2)),
                     extractTags: String(value.extractTags || ''),
                     excludeTags: String(value.excludeTags || ''),
-                });
-                writeProfileSettings(prof);
+                };
+                let updatedLive = false;
+                if (typeof a?.contentReplace?.updateSettings === 'function') {
+                    updatedLive = Boolean(safeCall(() => a.contentReplace.updateSettings(patch)));
+                }
+                const freshProf = readProfileSettings();
+                freshProf.contentOptimizationSettings ||= {};
+                Object.assign(freshProf.contentOptimizationSettings, patch);
+                writeProfileSettings(freshProf);
+                if (updatedLive) needsReload = false;
             }
             await persistSettingsNow();
             const fresh = await methods.readSettings({ kind });
@@ -1471,19 +1764,28 @@ export function createDatabaseHost({ ctx, post, modules, encodeJson }) {
             if (plan.kind === 'plot') {
                 const backup = await createDbBackup('plot-apply-' + plan.name, readProfileSettings().plotSettings || {});
                 let switchedNative = false;
-                if (typeof a?.switchPlotPreset === 'function') {
+                if (plan.applyScope === 'chat' && typeof a?.switchPlotPreset === 'function') {
                     switchedNative = Boolean(safeCall(() => a.switchPlotPreset(plan.name)));
                 }
-                if (!switchedNative || plan.applyScope !== 'chat') {
+                if (plan.applyScope !== 'chat' || !switchedNative) {
                     const prof = readProfileSettings();
                     prof.plotSettings ||= {};
                     prof.plotSettings.lastUsedPresetName = plan.name;
                     prof.plotSettings.plotTasks = clone(plan.doc.plotTasks || []);
                     if (plan.doc.finalSystemDirective !== undefined)
                         prof.plotSettings.finalSystemDirective = plan.doc.finalSystemDirective;
+                    if (enableFeature) prof.plotSettings.enabled = true;
                     writeProfileSettings(prof);
+                    if (enableFeature) {
+                        const meta = readGlobalMeta();
+                        meta.plotEnabledGlobal = true;
+                        writeGlobalMeta(meta);
+                    }
                     await persistSettingsNow();
                     needsReload = Boolean(a) && !switchedNative;
+                } else if (enableFeature) {
+                    await methods.toggleFeature({ key: 'plotEnabled', value: true });
+                    needsReload = Boolean(a);
                 }
                 const catalog = await methods.list({ kind: plan.kind });
                 return { kind: plan.kind, name: plan.name, storageType: 'tavern', backup, needsReload, catalog };
@@ -1514,8 +1816,7 @@ export function createDatabaseHost({ ctx, post, modules, encodeJson }) {
                         catalog,
                     };
                 }
-                const ns = getNamespace(true);
-                ns[profileTemplateKey(activeIsolationCode())] = JSON.stringify(plan.doc);
+                nsSet(profileTemplateKey(activeIsolationCode()), JSON.stringify(plan.doc));
                 const prof = readProfileSettings();
                 prof.currentTemplatePresetName = plan.name;
                 writeProfileSettings(prof);
