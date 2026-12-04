@@ -137,17 +137,19 @@ export function modal(title, body, { submit = '确认', onSubmit, onSaveAs, onMo
         const dialog = document.createElement('dialog');
         let selectObserver;
         dialog.className = 'sheet' + (wide ? ' wide' : '');
+        const footerHtml =
+            footer +
+            (hideCancel ? '' : '<button type="button" data-cancel>取消</button>') +
+            (onSaveAs ? '<button type="button" data-save-as>另存为…</button>' : '') +
+            (submit ? '<button class="primary" type="submit">' + esc(submit) + '</button>' : '');
         dialog.innerHTML =
             '<form><header><h2 title="' + esc(title) + '">' +
             esc(title) +
             '</h2><button type="button" data-cancel aria-label="关闭">×</button></header><div class="sheet-body">' +
             body +
-            '</div><p class="form-error" role="alert"></p><p class="form-status" role="status" aria-live="polite"></p><footer>' +
-            footer +
-            (hideCancel ? '' : '<button type="button" data-cancel>取消</button>') +
-            (onSaveAs ? '<button type="button" data-save-as>另存为…</button>' : '') +
-            (submit ? '<button class="primary" type="submit">' + esc(submit) + '</button>' : '') +
-            '</footer></form>';
+            '</div><p class="form-error" role="alert"></p><p class="form-status" role="status" aria-live="polite"></p>' +
+            (footerHtml ? '<footer>' + footerHtml + '</footer>' : '') +
+            '</form>';
         $('#dialogs').append(dialog);
         const close = (value) => {
             selectObserver?.disconnect();

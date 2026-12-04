@@ -329,6 +329,7 @@ export async function openSettings(env, runtime) {
         {
             wide: true,
             submit: null,
+            hideCancel: true,
             onMount: (dialog, close) => {
                 const mainWbChk = $('[name="hijackWorldbook"]', dialog);
                 const subWbWrap = $('[data-sub-world-btn]', dialog);
