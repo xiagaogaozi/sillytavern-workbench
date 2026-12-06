@@ -220,12 +220,19 @@ function tabView(tab) {
     return tab.view;
 }
 
+function isNoTabMode() {
+    return Boolean(config?.behavior?.noTabMode);
+}
+
 function buildMetaSnapshot() {
+    const noTab = isNoTabMode();
     return {
         schemaVersion: 6,
-        tabs: state.tabs,
-        activeTabId: state.activeTabId,
-        compare: state.compare,
+        tabs: noTab ? [] : state.tabs,
+        activeTabId: noTab ? null : state.activeTabId,
+        compare: noTab
+            ? { ...state.compare, enabled: false, leftTabId: null, rightTabId: null }
+            : state.compare,
         inspectorTab: state.inspectorTab,
         navCollapsed: state.navCollapsed,
         receipts: state.receipts.slice(0, 40),
@@ -765,6 +772,25 @@ const env = {
     },
     async saveConfig() {
         config = await rpc('config.save', { value: config });
+        if (isNoTabMode()) {
+            state.compare.enabled = false;
+            state.compare.leftTabId = null;
+            state.compare.rightTabId = null;
+            const cur = activeTab();
+            const keepId = cur?.id || null;
+            for (const t of [...state.tabs]) {
+                if (t.id === keepId) continue;
+                draftCache.delete(t.id);
+                staleTabIds.delete(t.id);
+                listWindowState.delete(t.id);
+                clearTimeout(saveTimers.get(t.id));
+                saveTimers.delete(t.id);
+                trackStoreJob(storeDelete('tab-draft:' + t.id));
+            }
+            state.tabs = cur ? [cur] : [];
+            state.activeTabId = keepId;
+            persistMeta();
+        }
         applyTheme(runtime.theme || {});
         renderAll();
     },
@@ -910,6 +936,33 @@ async function addTab(draft, opts = {}) {
         }
     }
     const id = uuid();
+    if (isNoTabMode() && state.tabs.length) {
+        const dirtyOld = state.tabs.find((t) => {
+            const od = draftFor(t.id);
+            return od ? dirty(od) : Boolean(t.dirty);
+        });
+        if (dirtyOld) {
+            const ok = await modal(
+                '切换当前文档？',
+                `<p>当前文档「${esc(dirtyOld.name)}」有尚未保存的改动，无标签页模式下切换文档将放弃这些改动。</p>`,
+                { submit: '放弃改动并切换' },
+            );
+            if (!ok) return;
+        }
+        for (const old of state.tabs) {
+            draftCache.delete(old.id);
+            staleTabIds.delete(old.id);
+            listWindowState.delete(old.id);
+            clearTimeout(saveTimers.get(old.id));
+            saveTimers.delete(old.id);
+            trackStoreJob(storeDelete('tab-draft:' + old.id));
+        }
+        state.tabs = [];
+        state.activeTabId = null;
+        state.compare.enabled = false;
+        state.compare.leftTabId = null;
+        state.compare.rightTabId = null;
+    }
     const list = entries(draft);
     const tab = {
         id,
@@ -1131,18 +1184,18 @@ function mountShell() {
                 </div>
                 <div class="header-actions" id="pww-top-actions"></div>
             </header>
-            <div class="banner-slot" id="pww-banner"></div>
-            <div class="workspace-grid" id="pww-grid">
-                <aside class="workspace-panel nav-panel" id="pww-col-a"></aside>
-                <section class="workspace-panel chain-panel" id="pww-col-b"></section>
-                <aside class="workspace-panel inspector-panel" id="pww-col-c"></aside>
-            </div>
             <nav class="mobile-nav" id="pww-mobile-nav">
                 <button type="button" data-mpane="nav">${svg('folder', 15)}<span>预设库</span></button>
                 <button type="button" data-mpane="list">${svg('chain', 15)}<span>列表</span></button>
                 <button type="button" data-mpane="compare-b">${svg('compare', 15)}<span>对比B</span></button>
                 <button type="button" data-mpane="inspector">${svg('sliders', 15)}<span>编辑</span></button>
             </nav>
+            <div class="banner-slot" id="pww-banner"></div>
+            <div class="workspace-grid" id="pww-grid">
+                <aside class="workspace-panel nav-panel" id="pww-col-a"></aside>
+                <section class="workspace-panel chain-panel" id="pww-col-b"></section>
+                <aside class="workspace-panel inspector-panel" id="pww-col-c"></aside>
+            </div>
             <footer class="app-footer" id="pww-footer"></footer>
         </main>
     `;
@@ -1272,9 +1325,12 @@ function renderHeaderTabs() {
     const tabCtrl = $('#pww-tab-controls');
     const actBar = $('#pww-top-actions');
     if (!strip || !tabCtrl || !actBar) return;
+    const noTab = isNoTabMode();
     const prevScrollLeft = strip.scrollLeft;
 
-    strip.innerHTML = state.tabs
+    strip.innerHTML = noTab
+        ? ''
+        : state.tabs
         .map((t) => {
             const isActive = !state.compare.enabled && t.id === state.activeTabId;
             const isA = state.compare.enabled && t.id === state.compare.leftTabId;
@@ -1319,14 +1375,15 @@ function renderHeaderTabs() {
         .join('');
     strip.scrollLeft = prevScrollLeft;
 
-    tabCtrl.innerHTML =
-        iconBtn('plus', '打开 / 新建标签页', 'data-top="new-tab"', 'tab-add-btn sm') +
-        iconBtn(
-            'closeAll',
-            '一键关闭所有标签页',
-            `data-top="close-all" ${state.tabs.length ? '' : 'disabled'}`,
-            'sm',
-        );
+    tabCtrl.innerHTML = noTab
+        ? ''
+        : iconBtn('plus', '打开 / 新建标签页', 'data-top="new-tab"', 'tab-add-btn sm') +
+          iconBtn(
+              'closeAll',
+              '一键关闭所有标签页',
+              `data-top="close-all" ${state.tabs.length ? '' : 'disabled'}`,
+              'sm',
+          );
 
     const d = activeDraft();
     const isChatMode = navPaneMode === 'chats' && !state.compare.enabled;
@@ -1436,8 +1493,10 @@ function renderHeaderTabs() {
         };
     }
 
-    $('[data-top="new-tab"]', tabCtrl).onclick = run(() => actions.openNewTabDialog(activeTab()?.kind || 'preset'));
-    $('[data-top="close-all"]', tabCtrl).onclick = run(() => closeAllTabs());
+    const newTabBtn = $('[data-top="new-tab"]', tabCtrl);
+    if (newTabBtn) newTabBtn.onclick = run(() => actions.openNewTabDialog(activeTab()?.kind || 'preset'));
+    const closeAllBtn = $('[data-top="close-all"]', tabCtrl);
+    if (closeAllBtn) closeAllBtn.onclick = run(() => closeAllTabs());
 
     // 顶栏 SVG 按钮事件
     const topHandlers = {
@@ -1500,12 +1559,16 @@ function renderHeaderTabs() {
                 '-',
                 { icon: 'receipt', label: '备份与操作回执', action: () => actions.openReceiptsDialog() },
                 { icon: 'settings', label: '工作台设置与主题', action: () => openSettings(env, runtime) },
-                {
-                    icon: 'closeAll',
-                    label: '一键关闭所有标签页',
-                    disabled: !state.tabs.length,
-                    action: () => closeAllTabs(),
-                },
+                ...(isNoTabMode()
+                    ? []
+                    : [
+                          {
+                              icon: 'closeAll',
+                              label: '一键关闭所有标签页',
+                              disabled: !state.tabs.length,
+                              action: () => closeAllTabs(),
+                          },
+                      ]),
             );
             showPopMenu(btn, items);
         },
@@ -3817,12 +3880,27 @@ onHost('activation', (val) => {
 window.addEventListener('pagehide', () => {
     void flushAllPendingPersistence();
 });
+const resetFrameScroll = () => {
+    if (window.scrollX !== 0 || window.scrollY !== 0) {
+        window.scrollTo(0, 0);
+    }
+};
+window.addEventListener('scroll', resetFrameScroll, { passive: true });
+window.visualViewport?.addEventListener('resize', resetFrameScroll);
+window.visualViewport?.addEventListener('scroll', resetFrameScroll);
 
 // 极速启动流程：并行读取宿主快速初始化 + 分片元信息（不强扫 42MB 世界书目录）
 try {
     const [initRes] = await Promise.all([rpc('init', { fast: true }), migrateLegacyWorkspaceIfNeeded()]);
     runtime = initRes;
     config = runtime.config || {};
+    if (isNoTabMode()) {
+        state.tabs = [];
+        state.activeTabId = null;
+        state.compare.enabled = false;
+        state.compare.leftTabId = null;
+        state.compare.rightTabId = null;
+    }
     applyTheme(runtime.theme);
     mountShell();
 

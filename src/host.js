@@ -38,7 +38,8 @@ let frame,
     saveQueue = Promise.resolve(),
     activeEntries = [],
     pendingLaunchTarget = null,
-    hostCaptureBound = false;
+    hostCaptureBound = false,
+    savedHostScroll = null;
 const ctx = () => window.SillyTavern.getContext();
 const hostFetch = (url, init) => (cleanFetch || window.fetch.bind(window))(url, init);
 const send = (event, value) =>
@@ -81,6 +82,7 @@ function defaultConfig() {
             hijackPreset: false,
             closeOnActivate: false,
             closeOnSave: false,
+            noTabMode: false,
         },
         togglePresets: {},
         backups: [],
@@ -896,6 +898,28 @@ const actions = {
         return true;
     },
 };
+function lockHostScroll() {
+    if (savedHostScroll) return;
+    savedHostScroll = {
+        x: window.scrollX,
+        y: window.scrollY,
+        htmlOverflow: document.documentElement.style.overflow,
+        bodyOverflow: document.body.style.overflow,
+        bodyOverscroll: document.body.style.overscrollBehavior,
+    };
+    document.documentElement.style.overflow = 'hidden';
+    document.body.style.overflow = 'hidden';
+    document.body.style.overscrollBehavior = 'none';
+}
+function unlockHostScroll() {
+    if (!savedHostScroll) return;
+    const s = savedHostScroll;
+    savedHostScroll = null;
+    document.documentElement.style.overflow = s.htmlOverflow;
+    document.body.style.overflow = s.bodyOverflow;
+    document.body.style.overscrollBehavior = s.bodyOverscroll;
+    window.scrollTo(s.x, s.y);
+}
 function hideWorkbench() {
     try {
         activeGeneration?.abort();
@@ -904,11 +928,14 @@ function hideWorkbench() {
     if (overlay) {
         overlay.style.display = 'none';
     }
+    unlockHostScroll();
 }
 function destroyWorkbench() {
     hideWorkbench();
     window.removeEventListener('resize', sizeWindow);
+    window.removeEventListener('scroll', sizeWindow);
     window.visualViewport?.removeEventListener('resize', sizeWindow);
+    window.visualViewport?.removeEventListener('scroll', sizeWindow);
     if (frame) {
         try {
             frame.src = 'about:blank';
@@ -924,19 +951,31 @@ function readTheme() {
     const style = getComputedStyle(document.documentElement);
     return Object.fromEntries(themes.map((k) => [k, style.getPropertyValue(k).trim()]));
 }
+function overlayBackdropColor() {
+    const isWindowedDesktop = config()?.theme?.fullscreen === false && window.innerWidth > 960;
+    if (isWindowedDesktop) return 'rgba(0,0,0,.5)';
+    if (config()?.theme?.mode === 'light') return '#ffffff';
+    if (config()?.theme?.mode === 'dark') return '#202124';
+    return readTheme()['--SmartThemeBlurTintColor'] || '#1c2024';
+}
 function sizeWindow() {
-    if (!overlay || overlay.style.display === 'none') return;
+    if (!overlay || overlay.style.display === 'none' || !frame) return;
+    if (savedHostScroll && (window.scrollX !== savedHostScroll.x || window.scrollY !== savedHostScroll.y)) {
+        window.scrollTo(savedHostScroll.x, savedHostScroll.y);
+    }
     const v = window.visualViewport;
-    overlay.style.setProperty('height', (v?.height || window.innerHeight) + 'px', 'important');
-    overlay.style.setProperty('width', (v?.width || window.innerWidth) + 'px', 'important');
-    overlay.style.top = (v?.offsetTop || 0) + 'px';
-    overlay.style.left = (v?.offsetLeft || 0) + 'px';
+    overlay.style.background = overlayBackdropColor();
+    frame.style.setProperty('height', (v?.height || window.innerHeight) + 'px', 'important');
+    frame.style.setProperty('width', (v?.width || window.innerWidth) + 'px', 'important');
+    frame.style.top = (v?.offsetTop || 0) + 'px';
+    frame.style.left = (v?.offsetLeft || 0) + 'px';
 }
 function openWorkbench(launchTarget = null) {
     if (launchTarget && typeof launchTarget === 'object' && launchTarget.kind) {
         pendingLaunchTarget = { kind: String(launchTarget.kind), name: String(launchTarget.name || '') };
     }
     if (overlay) {
+        lockHostScroll();
         overlay.style.display = 'block';
         sizeWindow();
         send('theme', readTheme());
@@ -945,19 +984,27 @@ function openWorkbench(launchTarget = null) {
         send('opened', target ? { launchTarget: target } : true);
         return;
     }
+    lockHostScroll();
     token = uuid();
     overlay = document.createElement('div');
     overlay.id = 'pww-host-overlay';
     Object.assign(overlay.style, {
         position: 'fixed',
         inset: '0',
+        width: '100%',
+        height: '100%',
+        overflow: 'hidden',
+        overscrollBehavior: 'none',
         zIndex: '2147482000',
-        background: 'rgba(0,0,0,.5)',
+        background: overlayBackdropColor(),
     });
     frame = document.createElement('iframe');
     frame.title = TITLE;
     frame.src = new URL('ui.html', BASE).href + '#' + token;
     Object.assign(frame.style, {
+        position: 'absolute',
+        top: '0',
+        left: '0',
         width: '100%',
         height: '100%',
         border: '0',
@@ -968,7 +1015,9 @@ function openWorkbench(launchTarget = null) {
     document.body.append(overlay);
     sizeWindow();
     window.addEventListener('resize', sizeWindow);
+    window.addEventListener('scroll', sizeWindow, { passive: true });
     window.visualViewport?.addEventListener('resize', sizeWindow);
+    window.visualViewport?.addEventListener('scroll', sizeWindow);
     frame.addEventListener('load', () => {
         cleanFetch = frame.contentWindow.fetch.bind(frame.contentWindow);
         send('theme', readTheme());
