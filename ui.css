@@ -1471,6 +1471,9 @@ pre.diff {
 /* 移动端自适应 */
 .mobile-nav { display: none; }
 @media (max-width: 960px) {
+    .workbench {
+        grid-template-rows: auto auto auto minmax(0, 1fr);
+    }
     .header-brand { display: none !important; }
     .tab-strip { flex: 1 1 auto; }
     .tab-strip-controls { flex: none; }
@@ -1493,16 +1496,16 @@ pre.diff {
     }
     .mobile-nav {
         display: grid; grid-template-columns: repeat(3, 1fr);
-        border-top: 1px solid var(--line-strong); background: var(--panel);
-        height: 46px; flex: none;
+        border-bottom: 1px solid var(--line-strong); background: var(--panel);
+        height: 38px; flex: none; position: relative; z-index: 25; touch-action: manipulation;
     }
     .mobile-nav [data-mpane='compare-b'] { display: none; }
     .mobile-nav.is-compare { grid-template-columns: repeat(4, 1fr); }
     .mobile-nav.is-compare [data-mpane='compare-b'] { display: inline-flex; }
     .mobile-nav button {
         border: 0; border-radius: 0; background: transparent; color: var(--ink-soft);
-        height: 100%; flex-direction: column; gap: 2px; font-size: calc(10px * var(--pww-scale)); padding: 4px;
+        height: 100%; flex-direction: row; gap: 5px; font-size: calc(12px * var(--pww-scale)); padding: 4px 6px;
     }
-    .mobile-nav button.active { color: var(--accent); background: var(--accent-soft); }
+    .mobile-nav button.active { color: var(--accent); background: var(--accent-soft); font-weight: 600; }
     .app-footer { display: none; }
 }

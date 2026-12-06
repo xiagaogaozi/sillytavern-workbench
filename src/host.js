@@ -81,6 +81,7 @@ function defaultConfig() {
             hijackPreset: false,
             closeOnActivate: false,
             closeOnSave: false,
+            noTabMode: false,
         },
         togglePresets: {},
         backups: [],

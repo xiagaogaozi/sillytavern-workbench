@@ -275,6 +275,7 @@ export async function openSettings(env, runtime) {
             </div>
             <div class="check-grid">
                 ${field('fullscreen', '全屏显示工作台', theme.fullscreen !== false, 'checkbox')}
+                ${field('noTabMode', '无标签页模式（隐藏顶部标签与新建/关闭按钮，不记忆标签）', Boolean(behavior.noTabMode), 'checkbox')}
             </div>
         </section>
 
@@ -372,6 +373,7 @@ export async function openSettings(env, runtime) {
                         hijackPreset: Boolean(readVal('hijackPreset')?.checked),
                         closeOnActivate: Boolean(readVal('closeOnActivate')?.checked),
                         closeOnSave: Boolean(readVal('closeOnSave')?.checked),
+                        noTabMode: Boolean(readVal('noTabMode')?.checked),
                     };
                     await env.saveConfig();
                 };
