@@ -81,7 +81,6 @@ function defaultConfig() {
             hijackPreset: false,
             closeOnActivate: false,
             closeOnSave: false,
-            noTabMode: false,
         },
         togglePresets: {},
         backups: [],
@@ -910,7 +909,6 @@ function destroyWorkbench() {
     hideWorkbench();
     window.removeEventListener('resize', sizeWindow);
     window.visualViewport?.removeEventListener('resize', sizeWindow);
-    window.visualViewport?.removeEventListener('scroll', sizeWindow);
     if (frame) {
         try {
             frame.src = 'about:blank';
@@ -926,28 +924,19 @@ function readTheme() {
     const style = getComputedStyle(document.documentElement);
     return Object.fromEntries(themes.map((k) => [k, style.getPropertyValue(k).trim()]));
 }
-function overlayBackdropColor() {
-    const raw = durableConfig || ctx().extensionSettings[KEY];
-    const isWindowedDesktop = raw?.theme?.fullscreen === false && window.innerWidth > 960;
-    if (isWindowedDesktop) return 'rgba(0,0,0,.5)';
-    if (raw?.theme?.mode === 'light') return '#ffffff';
-    if (raw?.theme?.mode === 'dark') return '#202124';
-    return 'var(--SmartThemeBlurTintColor, #1c2024)';
-}
 function sizeWindow() {
-    if (!overlay || overlay.style.display === 'none' || !frame) return;
+    if (!overlay || overlay.style.display === 'none') return;
     const v = window.visualViewport;
-    frame.style.setProperty('height', (v?.height || window.innerHeight) + 'px', 'important');
-    frame.style.setProperty('width', (v?.width || window.innerWidth) + 'px', 'important');
-    frame.style.top = (v?.offsetTop || 0) + 'px';
-    frame.style.left = (v?.offsetLeft || 0) + 'px';
+    overlay.style.setProperty('height', (v?.height || window.innerHeight) + 'px', 'important');
+    overlay.style.setProperty('width', (v?.width || window.innerWidth) + 'px', 'important');
+    overlay.style.top = (v?.offsetTop || 0) + 'px';
+    overlay.style.left = (v?.offsetLeft || 0) + 'px';
 }
 function openWorkbench(launchTarget = null) {
     if (launchTarget && typeof launchTarget === 'object' && launchTarget.kind) {
         pendingLaunchTarget = { kind: String(launchTarget.kind), name: String(launchTarget.name || '') };
     }
     if (overlay) {
-        overlay.style.background = overlayBackdropColor();
         overlay.style.display = 'block';
         sizeWindow();
         send('theme', readTheme());
@@ -962,20 +951,13 @@ function openWorkbench(launchTarget = null) {
     Object.assign(overlay.style, {
         position: 'fixed',
         inset: '0',
-        width: '100%',
-        height: '100%',
-        overflow: 'hidden',
-        overscrollBehavior: 'none',
         zIndex: '2147482000',
-        background: overlayBackdropColor(),
+        background: 'rgba(0,0,0,.5)',
     });
     frame = document.createElement('iframe');
     frame.title = TITLE;
     frame.src = new URL('ui.html', BASE).href + '#' + token;
     Object.assign(frame.style, {
-        position: 'absolute',
-        top: '0',
-        left: '0',
         width: '100%',
         height: '100%',
         border: '0',
@@ -987,7 +969,6 @@ function openWorkbench(launchTarget = null) {
     sizeWindow();
     window.addEventListener('resize', sizeWindow);
     window.visualViewport?.addEventListener('resize', sizeWindow);
-    window.visualViewport?.addEventListener('scroll', sizeWindow);
     frame.addEventListener('load', () => {
         cleanFetch = frame.contentWindow.fetch.bind(frame.contentWindow);
         send('theme', readTheme());
