@@ -33,8 +33,8 @@ const WORLD_POSITIONS = [
 ];
 
 const WB_STRATEGY_META = {
-    constant: { icon: 'wbConstant', cls: 'is-wb-constant', label: '常驻 (绿灯)' },
-    selective: { icon: 'wbSelective', cls: 'is-wb-selective', label: '关键词触发 (蓝灯)' },
+    constant: { icon: 'wbConstant', cls: 'is-wb-constant', label: '常驻 (蓝灯)' },
+    selective: { icon: 'wbSelective', cls: 'is-wb-selective', label: '关键词触发 (绿灯)' },
     vectorized: { icon: 'wbVector', cls: 'is-wb-vector', label: '向量检索 (链接)' },
 };
 
@@ -844,8 +844,8 @@ function renderMetaTab(body, { draft, e, isPreset, isWorld, isChar, actions }) {
         body.innerHTML = `<form class="inspector-grid" data-meta-form>
             ${field('strategy', '触发策略', strategy, 'select', {
                 choices: [
-                    ['constant', '常驻 (绿灯)'],
-                    ['selective', '关键词触发 (蓝灯)'],
+                    ['constant', '常驻 (蓝灯)'],
+                    ['selective', '关键词触发 (绿灯)'],
                     ['vectorized', '向量检索 (链灯)'],
                 ],
             })}

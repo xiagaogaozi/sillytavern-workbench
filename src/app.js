@@ -2524,8 +2524,8 @@ function renderSingleListPanel() {
                             ]
                           : d.kind === 'worldbook'
                             ? [
-                                  ['constant', '绿灯'],
-                                  ['selective', '蓝灯'],
+                                  ['constant', '蓝灯'],
+                                  ['selective', '绿灯'],
                                   ['vectorized', '向量'],
                               ]
                             : []),
