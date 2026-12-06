@@ -1498,7 +1498,7 @@ pre.diff {
     .mobile-nav {
         display: grid; grid-template-columns: repeat(3, 1fr);
         border-bottom: 1px solid var(--line-strong); background: var(--panel);
-        height: 38px; flex: none;
+        height: 38px; flex: none; position: relative; z-index: 25; touch-action: manipulation;
     }
     .mobile-nav [data-mpane='compare-b'] { display: none; }
     .mobile-nav.is-compare { grid-template-columns: repeat(4, 1fr); }
