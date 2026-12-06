@@ -32,6 +32,7 @@ const BASE = new URL('../', import.meta.url),
     ];
 let frame,
     overlay,
+    backdrop,
     token,
     cleanFetch,
     activeGeneration,
@@ -905,19 +906,25 @@ function hideWorkbench() {
     if (overlay) {
         overlay.style.display = 'none';
     }
+    if (backdrop) {
+        backdrop.style.display = 'none';
+    }
 }
 function destroyWorkbench() {
     hideWorkbench();
     window.removeEventListener('resize', sizeWindow);
     window.visualViewport?.removeEventListener('resize', sizeWindow);
+    window.visualViewport?.removeEventListener('scroll', sizeWindow);
     if (frame) {
         try {
             frame.src = 'about:blank';
         } catch {}
     }
     overlay?.remove();
+    backdrop?.remove();
     frame = null;
     overlay = null;
+    backdrop = null;
     token = null;
     cleanFetch = null;
 }
@@ -933,11 +940,24 @@ function sizeWindow() {
     overlay.style.top = (v?.offsetTop || 0) + 'px';
     overlay.style.left = (v?.offsetLeft || 0) + 'px';
 }
+function syncBackdropDisplay() {
+    if (!backdrop) return;
+    const raw = durableConfig || ctx().extensionSettings[KEY];
+    const windowedDesktop = raw?.theme?.fullscreen === false && window.innerWidth > 960;
+    backdrop.style.display = windowedDesktop ? 'none' : 'block';
+    backdrop.style.background =
+        raw?.theme?.mode === 'light'
+            ? '#ffffff'
+            : raw?.theme?.mode === 'dark'
+              ? '#202124'
+              : 'var(--SmartThemeBlurTintColor, #1c2024)';
+}
 function openWorkbench(launchTarget = null) {
     if (launchTarget && typeof launchTarget === 'object' && launchTarget.kind) {
         pendingLaunchTarget = { kind: String(launchTarget.kind), name: String(launchTarget.name || '') };
     }
     if (overlay) {
+        syncBackdropDisplay();
         overlay.style.display = 'block';
         sizeWindow();
         send('theme', readTheme());
@@ -947,6 +967,16 @@ function openWorkbench(launchTarget = null) {
         return;
     }
     token = uuid();
+    backdrop = document.createElement('div');
+    backdrop.id = 'pww-host-bg';
+    Object.assign(backdrop.style, {
+        position: 'fixed',
+        inset: '0',
+        zIndex: '2147481999',
+        pointerEvents: 'none',
+        background: 'var(--SmartThemeBlurTintColor, #1c2024)',
+    });
+    syncBackdropDisplay();
     overlay = document.createElement('div');
     overlay.id = 'pww-host-overlay';
     Object.assign(overlay.style, {
@@ -966,10 +996,11 @@ function openWorkbench(launchTarget = null) {
         colorScheme: 'light dark',
     });
     overlay.append(frame);
-    document.body.append(overlay);
+    document.body.append(backdrop, overlay);
     sizeWindow();
     window.addEventListener('resize', sizeWindow);
     window.visualViewport?.addEventListener('resize', sizeWindow);
+    window.visualViewport?.addEventListener('scroll', sizeWindow);
     frame.addEventListener('load', () => {
         cleanFetch = frame.contentWindow.fetch.bind(frame.contentWindow);
         send('theme', readTheme());
